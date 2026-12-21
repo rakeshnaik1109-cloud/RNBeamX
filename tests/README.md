@@ -17,6 +17,9 @@ an error if any fails. Screenshots and exported files land in `tests/output/`
 |---|---|
 | `physics/thinfilm` | Transfer-matrix method against Fresnel, Brewster, antireflection, Bragg-mirror closed forms, energy conservation, reciprocity, thick metals, and published SPR angles and sensitivity |
 | `physics/rcwa` | Grating solver: identical to the transfer-matrix method for flat layers, R + T = 1 for lossless gratings, effective-medium limit (TE and TM), symmetry, surface-plasmon absorption at the grating-equation wavelength |
+| `physics/labcalc` | Resonator modes (half-symmetric, confocal), FSR and finesse; Marcuse mode radius and Gaussian overlap closed forms; GVD of N-BK7 and fused silica; pulse broadening; ANSI Z136.1 MPE values, OD and NOHD |
+| `app/labphysics` | Calculated fibre coupling through the tracer, pulse GDD through windows, chirped mirrors and the compressor, fibre and cavity readouts |
+| `app/labtools` | Beam path report against Gaussian optics, seeded tolerance runs and mirror lever arms, parts list, laser-safety defaults, every Lab tools tab |
 | `app/smoke` | The app loads; every library part creates, renders in all styles and has a thumbnail; every template builds, traces and renders; a setup can be built by clicking tiles |
 | `app/planning` | Gantt chart, PERT / CPM network and task cards draw in every style; critical-path times and slack on a textbook network; loops detected; task-list parsing; cards work with connectors; planning templates build |
 | `app/optics` | Beam tracing: Brewster window, Gaussian focus, Michelson phase, Fabry–Pérot, periscope, live fringes, microring, the SPR dip in the traced beam |

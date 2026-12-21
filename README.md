@@ -45,13 +45,24 @@ The tracer is a real 2D optical model, not just a line router:
 - **Wavelength**: dichroic mirrors, band-pass, long-pass, short-pass, notch and ND filters.
 - **Dispersion**: prisms refract with Sellmeier glass data (N-BK7, fused silica, SF11, CaF₂, sapphire); gratings use the grating equation for any orders.
 - **Nonlinear and active**: SHG / THG crystals, AOM diffraction orders, samples that emit Raman or fluorescence light back through the optics.
-- **Fibres**: couplers joined by a fibre carry light to the far end.
+- **Fibres**: couplers joined by a fibre carry light to the far end, with a set efficiency or one **calculated** from the beam (Gaussian mode overlap behind the coupling lens for single-mode fibres, core and NA for multimode).
+- **Ultrafast pulses**: pulse duration on a laser; glass adds its group-delay dispersion, chirped mirrors and a pulse compressor add their own, and detectors report the broadened pulse width.
 - **Beams off the table**: fold mirrors and periscopes send light up microscope towers or to a new height; lenses, objectives, samples and detectors can lie flat with a vertical axis.
 - **Gaussian beams**: true waists, Rayleigh ranges and M², with focus labels (2w₀).
 - **Ghost reflections**: Fresnel reflections at glass surfaces (s and p, so Brewster windows work), uncoated or AR-coated.
 - **Interference**: optical path and phase are tracked, so detectors report coherent power and fringe phase; a piezo on any mirror moves live fringes.
-- **Resonators and photonic chips**: Fabry–Pérot cavities (Airy transmission) and add–drop ring resonators that can be tuned and animated.
+- **Resonators and photonic chips**: Fabry–Pérot cavities (Airy transmission, finesse, linewidth and, from the mirror radii, the cavity mode) and add–drop ring resonators that can be tuned and animated.
 - **Power bookkeeping**: click any detector to see how much light, and which wavelengths, reach it.
+
+## Lab tools
+
+The **Lab** menu turns the traced figure into numbers for the bench:
+
+- **Beam path report**: distance, power, Gaussian radius, wavefront curvature and polarisation at every element along the main beam (CSV).
+- **Tolerance analysis**: Monte Carlo placement and angle errors, the spread of power and beam position at a detector, and the parts the beam is most sensitive to.
+- **Parts list**: a bill of materials grouped by type and specification (CSV).
+- **Laser safety**: ocular MPE (ANSI Z136.1, CW), eyewear optical density and nominal ocular hazard distance for every laser, as a planning aid.
+- **Cavity designer**: stability, mode waist and spots, FSR, finesse, linewidth and transverse-mode spacing, with the mode and the stability diagram drawn.
 
 ## Built for reviewers and editors
 
@@ -115,19 +126,19 @@ CSV*. Author website: [rakeshnaik1109-cloud.github.io/RakeshNaik](https://rakesh
 index.html              application shell
 css/                    style.css (tokens, controls) · layout.css (panels, canvas)
 js/core/                utils (vectors, colour, complex) · state (document, events, undo)
-js/engine/              optics (Jones, Sellmeier, filters) · tracer (beam tracing)
+js/engine/              optics (Jones, Sellmeier, filters) · labcalc (cavities, fibres, pulses, laser safety) · tracer (beam tracing)
 js/components/          library (registry, drawing kit) · sources · optics · detectors · vertical · photonics · optomechanics · plot · annotations
 js/render/              text markup · defs (gradients) · beams · renderer (2D/SVG) · renderer3d · labels (auto placement)
 js/anim/                animation (keyframes, easing, playback) · presets (one-click animations)
 js/io/                  project (save/open/autosave) · export (SVG/PDF/PNG/TIFF/video) · templates · styles
-js/ui/                  dom · canvas · palette · inspector · layers · timeline · dialogs · menus
+js/ui/                  dom · canvas · palette · inspector · layers · timeline · dialogs · labtools · menus
 js/vendor/              jsPDF + svg2pdf (MIT), loaded only for PDF export
 dist/                   single-file build (python3 build-standalone.py)
 ```
 
 ## Tests
 
-`npm test` runs about 110 checks: the physics (thin films, SPR and gratings against
+`npm test` runs about 700 checks: the physics (thin films, SPR and gratings against
 closed forms, published values and limiting cases) and the app itself in headless
 Chromium (every part and template, exports, share links, touch devices). GitHub runs
 them on every push. See [tests/README.md](tests/README.md).

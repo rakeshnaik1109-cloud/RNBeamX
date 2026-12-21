@@ -77,7 +77,7 @@ footer .bar { padding: 20px 16px; }
     <a class="brand" href="index.html"><img src="assets/favicon.svg" alt="">RNBeamX Guide</a>
     <nav>
       <a href="#start">Quick start</a><a href="#build">Beams</a><a href="#blocks">Building blocks</a><a href="#illustration">Illustration parts</a><a href="#optomech">Optomechanics</a><a href="#labparts">Lab parts</a><a href="#rays">Ray diagrams</a><a href="#response">Calculated spectra</a><a href="#styles">Styles</a>
-      <a href="#data">Panels &amp; data</a><a href="#layout">Groups &amp; layout</a><a href="#export">Export</a><a href="#reset">Reset &amp; undo</a><a href="#keys">Shortcuts</a><a href="#cite">Cite</a>
+      <a href="#lab">Lab tools</a><a href="#data">Panels &amp; data</a><a href="#layout">Groups &amp; layout</a><a href="#export">Export</a><a href="#reset">Reset &amp; undo</a><a href="#keys">Shortcuts</a><a href="#cite">Cite</a>
     </nav>
     <div class="theme-switch" role="group" aria-label="Colour theme">
       <button type="button" data-set-theme="light" aria-pressed="false" title="Bright mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>Bright</button>
@@ -192,6 +192,19 @@ footer .bar { padding: 20px 16px; }
     </div>
     <img class="shot" style="margin-top:16px" src="assets/guide/tpl-confocal.png" alt="Confocal microscope template: laser, expander, dichroic, galvo, scan and tube lenses, objective, sample, pinhole and PMT">
     <div class="tip">New active parts: an OPO (signal and idler from photon energy), a supercontinuum fibre, an AOM driven by its RF frequency, a Pockels cell, a fibre circulator, a fibre splitter / WDM and a one-piece spatial filter.</div>
+  </section>
+
+  <section id="lab">
+    <h2>Lab tools: from the figure to the bench</h2>
+    <p class="lead">The traced setup answers lab questions too. Open the <b>Lab</b> menu (or search with Ctrl+K) for numbers worked out from the beams you drew.</p>
+    <div class="grid">
+      <div class="card"><h3>Beam path report</h3><p>Element by element along the main beam: distance from the source, power, Gaussian 1/e² radius and wavefront curvature, polarisation. Download it as CSV.</p></div>
+      <div class="card"><h3>Tolerances</h3><p>A Monte Carlo run with placement and angle errors on every part: the spread of power and beam position on a detector, and a ranked list of the parts that move the beam most per milliradian.</p></div>
+      <div class="card"><h3>Parts list</h3><p>A bill of materials grouped by type and specification, with quantities and the labels used in the figure. Copy it, or download a CSV for ordering.</p></div>
+      <div class="card"><h3>Laser safety</h3><p>For each laser: the ocular MPE (ANSI Z136.1, CW, 1 ms – 10 s), the eyewear optical density and the nominal ocular hazard distance. A planning aid, not a substitute for your laser safety officer.</p></div>
+      <div class="card"><h3>Cavity designer</h3><p>Two mirrors and a spacing give g-parameters, stability, the mode waist and spot sizes, FSR, finesse, linewidth and transverse-mode spacing, with the mode and the stability diagram drawn.</p></div>
+      <div class="card"><h3>Fibres, pulses, cavities in the trace</h3><p>Set a fibre's <i>Coupling</i> to <i>Calculated</i>: the beam is focused by the coupling lens and overlapped with the fibre mode (or core and NA). Give a pulsed laser a duration and detectors report the pulse width after the glass; chirped mirrors and a pulse compressor add GDD. A Fabry–Pérot shows its finesse, linewidth and, with mirror radii, its mode.</p></div>
+    </div>
   </section>
 
   <section id="response">

@@ -182,6 +182,23 @@ laser and a fibre end). **Fibre type** sets both the look and the physics:
 inside* (default) colours the fibre by the light it carries. In a build-up
 animation a fibre appears together with the parts it connects.
 
+**Coupling** is a set efficiency (default 0.8) or **Calculated from the beam**.
+Calculated coupling takes the beam arriving at the input coupler (its complex q in
+the Gaussian beam model, otherwise a collimated beam of the drawn radius), focuses
+it with the **coupling lens** (focal length in mm; 0 = a bare fibre end) and
+compares it with the fibre:
+
+- **Single-mode, PM, photonic-crystal and armoured fibres**: the power overlap of
+  the focused beam with the fibre's Gaussian mode, divided by the beam's M². The
+  mode radius comes from the core and NA (Marcuse's formula) or from the
+  **mode-field diameter** you enter. A beam arriving at an angle lands off-centre
+  behind a lens (f·θ) and arrives tilted on a bare fibre; both reduce the overlap.
+- **Multimode fibres and bundles**: the share of the spot inside the core times
+  the share of its angular spread inside the NA.
+
+The fibre's readout gives the coupling, the spot and mode sizes, the V number and
+the **best coupling lens** for the arriving beam (f = πw·w_f/λ).
+
 ## Fibre Raman probe
 
 *Samples & mechanics ▸ Fibre-optic Raman probe (working optics)* is a probe head
@@ -913,6 +930,60 @@ figures (many data points) give very long links; send the project file instead.
 autosaved in your browser and never uploaded. RNBeamX counts visits and which
 features are used (feature names only, no figure content, no cookies) with
 GoatCounter; the visitor total appears at the bottom right of the window.
+
+## 7b. Lab tools
+
+The **Lab** menu works out numbers from the traced setup. All of them use the
+figure scale (Properties ▸ Beams, nothing selected) to turn drawn millimetres
+into real ones.
+
+- **Beam path report**: pick a source; the main beam is followed through the
+  setup, taking the strongest branch at each split. Each row gives the element,
+  the distance from the source, the power, and in the Gaussian beam model the
+  1/e² radius and wavefront radius there, plus the polarisation. *Download CSV*.
+- **Tolerance analysis**: pick a detector, a placement error σ (mm) and an angle
+  error σ (mrad). Every optical part is moved and turned at random (Gaussian,
+  seeded so the same run repeats) for the number of trials you set. The result is
+  the mean and spread of the power, the worst 5 %, the spread of the beam position
+  on the detector and how often the beam missed. *Most sensitive parts* turns each
+  part alone by 1 mrad and lists how far the beam moves and how the power changes.
+- **Parts list**: every optical part, source, detector and fibre, grouped by type
+  and key specification (wavelength, focal length, diameter, material, fibre
+  type…), with quantities and labels. *Copy as text* or *Download CSV*.
+- **Laser safety**: one card per laser, filled in from its power, wavelength,
+  beam size (at the figure scale) and divergence (the larger of the set
+  divergence and the diffraction limit). The exposure time defaults to 0.25 s
+  (blink reflex) for visible light and 10 s otherwise. It shows the ocular MPE
+  (ANSI Z136.1-2014 Table 5a, point source, single CW exposure of 1 ms – 10 s,
+  315 nm – 1 mm), the exposure averaged over the limiting aperture, the eyewear
+  **optical density** needed and the **NOHD**. Pulsed lasers are treated as CW at
+  their average power; check the pulse rules separately. This is a planning aid:
+  your laser safety officer and the laser's label take precedence.
+- **Cavity designer**: spacing, mirror radii (concave positive, 0 for flat),
+  reflectances, wavelength and index give g₁, g₂ and stability, the mode waist,
+  its position and the spots on the mirrors, the FSR, finesse, linewidth, photon
+  lifetime and transverse-mode spacing. The mode envelope and the stability
+  diagram are drawn. With a Fabry–Pérot cavity selected it starts from that part
+  and can write the radii back to it.
+
+### Pulses and dispersion
+
+Tick **Pulsed** on a laser and set a **Pulse duration** (FWHM, fs). Glass the beam
+crosses inside prisms, windows and real lenses adds its group-delay dispersion
+(GVD from the Sellmeier data, e.g. N-BK7 44.7 fs²/mm at 800 nm), a mirror can add
+a **GDD per bounce** (*Chirped mirror* variant), and the **Pulse compressor (GDD)**
+part adds a set GDD (prism or grating pair, or a stretcher). Detectors report the
+total GDD and the width of a transform-limited Gaussian pulse after it:
+τ = τ₀ √(1 + (4 ln 2 · GDD / τ₀²)²). Thin (ideal) lenses carry no glass and add
+none, and the angular dispersion of a real prism pair is not computed: use the
+compressor part for that.
+
+### Fabry–Pérot cavity
+
+Its readout gives the finesse π√R/(1 − R) with R = √(R₁R₂), the linewidth, the
+on-resonance transmission and the mirror spacing implied by the FSR. Set the
+**mirror radii of curvature** to see g₁, g₂, the cavity mode waist and spots, and
+the transverse-mode spacing.
 
 ## 8. Before you submit
 

@@ -17,12 +17,12 @@ state (document) ──► tracer ──► renderer (2D) / renderer3d ──►
 | Layer | Files | Responsibility |
 |---|---|---|
 | core | `utils.js`, `state.js` | Vectors, colour, complex numbers; document model, events, selection, undo/redo, page presets |
-| engine | `optics.js`, `tracer.js`, `nkdata.js`, `thinfilm.js`, `rcwa.js` | Jones calculus, Sellmeier dispersion, filter models; ray tracing into beam segments plus detector power; measured n, k tables and the transfer-matrix solver for planar films |
+| engine | `optics.js`, `labcalc.js`, `tracer.js`, `nkdata.js`, `thinfilm.js`, `rcwa.js` | Jones calculus, Sellmeier dispersion, filter models; closed-form lab physics (resonator modes, fibre modes and coupling, GVD and pulse width, laser-safety MPE); ray tracing into beam segments plus detector power; measured n, k tables and the transfer-matrix solver for planar films |
 | components | `library.js` + catalogue files (`sources`, `optics`, `detectors`, `vertical`, `photonics`, `plot`, `illustration`, `nanostructures`, `shapes`, `groups`, `annotations`) | The registry and drawing kit; each component declares params, drawing, optical surfaces, sources and 3D parts |
 | render | `text.js`, `defs.js`, `beams.js`, `renderer.js`, `renderer3d.js`, `labels.js` | Text markup, gradients, beam drawing, 2D figure assembly, orthographic 3D with painter's sorting, automatic label placement |
 | anim | `animation.js` | Keyframes, easing, camera track, playback, auto-key |
 | io | `project.js`, `export.js`, `share.js`, `templates.js`, `styles.js` | Files, autosave, clipboard; exporters; built-in setups; style presets and house styles |
-| ui | `dom.js`, `canvas.js`, `palette.js`, `inspector.js`, `layers.js`, `layout.js`, `timeline.js`, `dialogs.js`, `menus.js` | The application |
+| ui | `dom.js`, `canvas.js`, `palette.js`, `inspector.js`, `layers.js`, `layout.js`, `timeline.js`, `dialogs.js`, `labtools.js`, `menus.js` | The application; `labtools.js` holds the Lab menu (beam path report, tolerances, parts list, laser safety, cavity designer) as pure analysis functions plus their dialog |
 
 ## Adding a component
 
@@ -57,6 +57,20 @@ objects whose `axis` is `up` / `down` (their first optical surface is reused,
 placed at its true height along the object's axis). In Gaussian mode each ray
 also carries the complex q parameter; every ray carries its optical path length
 and extra phase, and detectors sum fields coherently per source and wavelength.
+
+## Fibres, pulses and lab numbers
+
+- A fibre with `props.couple === 'mode'` replaces its set efficiency at the input
+  coupler by `RNBX.labcalc.fiberCoupling`: the arriving q (or a collimated beam of
+  the drawn radius) through a lens of focal length `props.inLens`, overlapped with
+  the fibre mode (`FIBER_TYPES[..].sm`, `coreUm`, `na`, or `props.mfd`). The tracer
+  returns the details for the strongest beam in `trace.coupling[fibreId]`.
+- Rays from a pulsed source carry `tau` (fs) and `gdd` (fs²). Refraction into a
+  glass (`refract` with `mat`, `iface` with `matA`/`matB`) sets `gmat`, and free
+  propagation inside glass adds `GVD(gmat, λ) × length`. A `mirror` or `pass`
+  surface with `gdd` adds it. Detectors keep the strongest pulse per source and
+  wavelength in `hit.pulses`.
+- `engine/labcalc.js` is DOM-free and tested in Node (`tests/physics/labcalc`).
 
 ## Thin-film calculations
 
