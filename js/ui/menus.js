@@ -106,6 +106,14 @@ M.items = {
     { label: 'Distribute horizontally', icon: 'distH', disabled: S.selection.length < 3, action: () => RNBX.arrange.distribute('x') },
     { label: 'Distribute vertically', icon: 'distV', disabled: S.selection.length < 3, action: () => RNBX.arrange.distribute('y') },
   ],
+  Lab: () => [
+    { label: 'Beam path report…', action: () => RNBX.labtools.open('path') },
+    { label: 'Tolerance analysis (Monte Carlo)…', action: () => RNBX.labtools.open('tol') },
+    { label: 'Parts list (bill of materials)…', action: () => RNBX.labtools.open('bom') },
+    '-',
+    { label: 'Laser safety (MPE, eyewear OD, NOHD)…', action: () => RNBX.labtools.open('safety') },
+    { label: 'Cavity designer (stability, mode, finesse)…', action: () => RNBX.labtools.open('cavity') },
+  ],
   View: () => [
     { label: 'Fit page', icon: 'fit', key: '0', action: () => RNBX.canvas.fit() },
     { label: 'Zoom in', key: '+', action: () => RNBX.canvas.zoomBy(1.25) },
@@ -175,7 +183,7 @@ M.init = () => {
   const sub = name => () => { const p = at(); D.menu(M.items[name](), p[0], p[1], more); };
   const click = id => () => { const b = D.$(id); if (b) b.click(); };
   M.moreItems = () => [
-    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'View…', action: sub('View') }, '-',
+    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'Lab…', action: sub('Lab') }, { label: 'View…', action: sub('View') }, '-',
     { title: 'Figure style' }, ...[['schematic', 'Schematic'], ['shaded', 'Shaded'], ['3d', '3D']].map(m => ({ label: (S.doc.style.mode === m[0] ? '● ' : '○ ') + m[1], action: () => M.setMode(m[0]) })), '-',
     { title: 'Tools' }, { label: 'Draw by hand', action: () => RNBX.draw && RNBX.draw.toggle(true) }, { label: 'Templates…', icon: 'grid', action: click('#btnTemplates') }, { label: 'Setup from text…', action: () => RNBX.setupText && RNBX.setupText.open() },
     { label: 'Animate…', icon: 'play', action: click('#btnAnimate') }, { label: 'Layer Studio…', action: click('#btnStudio') }, '-',

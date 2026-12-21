@@ -1,0 +1,297 @@
+/* ═══════════════════════════════════════════════════════════
+   RNBeamX — ui/labtools.js
+   Lab tools: answers about the traced setup, beyond the figure.
+   - Beam path report: element by element along the main beam
+     (distance, power, Gaussian radius and wavefront, polarisation).
+   - Tolerances: Monte Carlo placement and angle errors, the spread
+     of power and beam position at a detector, and which parts
+     are the most sensitive.
+   - Parts list (bill of materials) as CSV.
+   - Laser safety: MPE, eyewear OD and NOHD for every source.
+   - Cavity designer: stability, mode, FSR, finesse, with sketches.
+   The analysis functions are pure (doc in, numbers out) and tested;
+   the dialog only shows them.
+═══════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+const RNBX = window.RNBX, U = RNBX.util, V = U.v, lib = RNBX.lib, S = RNBX.state, D = RNBX.dom, el = D.el;
+const LT = RNBX.labtools = {};
+const LC = () => RNBX.labcalc;
+
+const nameOf = o => {
+  const d = lib.get(o.type) || {};
+  const lab = o.label && o.label.text ? RNBX.text.fill(o.label.text, o.props).replace(/[_^{}\\]/g, '') : '';
+  return lab || o.props.name || o.kindName || d.name || o.type;
+};
+const fmtLen = mm => !Number.isFinite(mm) ? '∞' : mm === 0 ? '0 mm' : Math.abs(mm) >= 1 ? U.fmt(mm, 3) + ' mm' : U.fmt(mm * 1000, 2) + ' µm';
+const fmtP = P => P >= 1000 ? U.fmt(P / 1000, 3) + ' W' : P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : U.fmt(P * 1e6, 3) + ' nW';
+const fmtHz = f => f >= 1e9 ? U.fmt(f / 1e9, 3) + ' GHz' : f >= 1e6 ? U.fmt(f / 1e6, 3) + ' MHz' : f >= 1e3 ? U.fmt(f / 1e3, 3) + ' kHz' : U.fmt(f, 3) + ' Hz';
+const csvCell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+LT.csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n';
+const isOptical = o => { const d = lib.get(o.type); return d && !o.hidden && !o.drawOnly && (d.optics || d.source) && !d.connection && !d.annotation; };
+const sources = doc => doc.objects.filter(o => { const d = lib.get(o.type); return d && d.source && !o.hidden && !o.drawOnly; });
+
+/* ---------- beam path report ----------
+   Follows the strongest continuation from the source: each segment that starts
+   where the last one ended. Rows are the elements the beam meets.           */
+LT.beamPath = (doc, srcId, tr) => {
+  tr = tr || RNBX.trace(doc);
+  const sc = doc.style.scale || 10;
+  const segs = tr.segments.filter(s => s.src === srcId && !s.ghost && !s.vertical);
+  if (!segs.length) return { rows: [], lambda: null };
+  const lam = segs.reduce((a, b) => (b.P > a.P ? b : a)).lambda;
+  const mine = segs.filter(s => s.lambda === lam);
+  const objs = (lib.expandIfNeeded ? lib.expandIfNeeded(doc.objects) : doc.objects).filter(o => !o.hidden && lib.get(o.type) && !lib.get(o.type).connection);
+  const at = p => {
+    let best = null;
+    objs.forEach(o => { const b = lib.worldBox(o), m = 0.6; if (p[0] >= b[0] - m && p[0] <= b[2] + m && p[1] >= b[1] - m && p[1] <= b[3] + m) { const a = (b[2] - b[0]) * (b[3] - b[1]); if (!best || a < best.a) best = { o, a }; } });
+    return best ? best.o : null;
+  };
+  const rows = [];
+  let cur = mine.filter(s => s.s0 < 1e-9).sort((a, b) => b.P - a.P)[0];
+  const seen = new Set();
+  const lamMm = lam * 1e-6;
+  const src = doc.objects.find(o => o.id === srcId);
+  rows.push({ el: src ? nameOf(src) : 'Source', type: src ? src.type : '', z: 0, P: cur ? cur.P : 0, w: cur && cur.q0 ? RNBX.optics.qRadius(cur.q0, lamMm, cur.M2, cur.nmed) : null, R: cur && cur.q0 ? 1 / RNBX.optics.cdiv({ re: 1, im: 0 }, cur.q0).re : null, pol: cur && cur.E ? RNBX.optics.describePol(RNBX.optics.stokes({ pfields: { a: cur.E } })) : (cur ? 'unpolarised' : '') });
+  while (cur && !seen.has(cur) && rows.length < 200) {
+    seen.add(cur);
+    const z = (cur.s0 + cur.len) * sc;
+    let w = null, R = null;
+    if (cur.q0) { const q = RNBX.optics.qProp(cur.q0, cur.len * sc); w = RNBX.optics.qRadius(q, lamMm, cur.M2, cur.nmed); const iq = RNBX.optics.cdiv({ re: 1, im: 0 }, q); R = Math.abs(iq.re) < 1e-12 ? Infinity : 1 / iq.re; }
+    const o = cur.end === 'hit' ? at(cur.b) : null;
+    // strongest continuation; on a tie (a 50:50 split) prefer the branch that does not return to the source
+    const back = q => { const e = q.end === 'hit' ? at(q.b) : null; return e && e.id === srcId ? 1 : 0; };
+    const next = mine.filter(s => !seen.has(s) && V.dist(s.a, cur.b) < 1e-6 && s.s0 >= cur.s0 + cur.len - 1e-6).sort((a, b) => (Math.abs(b.P - a.P) > 1e-9 * Math.max(a.P, b.P) ? b.P - a.P : back(a) - back(b)))[0];
+    if (cur.kind !== 'inside' || !next) rows.push({ el: o ? nameOf(o) : cur.end === 'open' ? '(leaves the figure)' : '—', type: o ? o.type : '', id: o ? o.id : null, z, P: cur.P, w, R, inside: cur.kind === 'inside', pol: cur.E ? RNBX.optics.describePol(RNBX.optics.stokes({ pfields: { a: cur.E } })) : 'unpolarised' });
+    cur = next;
+  }
+  // successive segments inside one element report once
+  const out = rows.filter((r, i) => i === 0 || !(r.id && rows[i - 1].id === r.id && rows[i - 1].inside));
+  return { rows: out, lambda: lam, gaussian: doc.style.beamModel === 'gaussian' };
+};
+LT.beamPathCsv = rep => LT.csv([['#', 'Element', 'Distance from source (mm)', 'Power (mW)', 'Beam radius 1/e² (mm)', 'Wavefront radius (mm)', 'Polarisation']].concat(
+  rep.rows.map((r, i) => [i, r.el, U.round(r.z, 4), U.round(r.P, 6), r.w == null ? '' : U.round(r.w, 6), r.R == null ? '' : Number.isFinite(r.R) ? U.round(r.R, 3) : 'inf', r.pol])));
+
+/* ---------- tolerance analysis ----------
+   σ_pos (physical mm) and σ_ang (mrad) applied to every optical part (Gaussian,
+   seeded so a run repeats). At the detector: power and where the strongest beam
+   lands along the detector face (physical mm). Sensitivity: each part turned by
+   +δ alone, the beam movement per mrad and the power change.                   */
+LT.landing = (doc, tr, det) => {
+  const h = tr.hits[det.id];
+  if (!h || !(h.P > 0)) return { P: 0, y: null };
+  const img = (h.img || []).slice().sort((a, b) => b.P - a.P)[0];
+  const ax = U.dirToWorld(det, [0, 1]);
+  const y = img ? V.dot(V.sub(img.o, [det.x, det.y]), ax) * (doc.style.scale || 10) : null;
+  return { P: h.P, y };
+};
+const gauss = rnd => { let u = 0, v = 0; while (u === 0) u = rnd(); v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+const rng = seed => { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; };
+LT.tolerance = async (doc, { detId, trials = 200, sigmaPos = 0.1, sigmaAng = 0.5, delta = 1, seed = 7, onProgress } = {}) => {
+  const base = JSON.parse(JSON.stringify(doc));
+  const det = base.objects.find(o => o.id === detId);
+  if (!det) throw new Error('Choose a detector.');
+  const sc = base.style.scale || 10;
+  const nominal = LT.landing(base, RNBX.trace(base), det);
+  const parts = base.objects.filter(o => isOptical(o) && o.id !== detId);
+  const rnd = rng(seed), Ps = [], Ys = [];
+  let missed = 0;
+  for (let i = 0; i < trials; i++) {
+    const d = JSON.parse(JSON.stringify(base));
+    d.objects.forEach(o => { if (!parts.some(p => p.id === o.id)) return; o.x += gauss(rnd) * sigmaPos / sc; o.y += gauss(rnd) * sigmaPos / sc; o.rot = (o.rot || 0) + U.deg(gauss(rnd) * sigmaAng * 1e-3); });
+    const L = LT.landing(d, RNBX.trace(d), d.objects.find(o => o.id === detId));
+    Ps.push(L.P); if (L.y == null) missed++; else Ys.push(L.y);
+    if (onProgress && i % 20 === 19) { onProgress((i + 1) / trials); await new Promise(r => setTimeout(r, 0)); }
+  }
+  const mean = a => a.reduce((s, v) => s + v, 0) / Math.max(1, a.length);
+  const sd = a => { const m = mean(a); return Math.sqrt(a.reduce((s, v) => s + (v - m) * (v - m), 0) / Math.max(1, a.length - 1)); };
+  const sorted = Ps.slice().sort((a, b) => a - b), pct = q => sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * sorted.length)))];
+  // one part at a time, turned by +δ mrad
+  const sens = parts.map(p => {
+    const d = JSON.parse(JSON.stringify(base)), q = d.objects.find(o => o.id === p.id);
+    q.rot = (q.rot || 0) + U.deg(delta * 1e-3);
+    const L = LT.landing(d, RNBX.trace(d), d.objects.find(o => o.id === detId));
+    return { id: p.id, name: nameOf(p), dy: L.y == null || nominal.y == null ? null : (L.y - nominal.y) / delta, dP: nominal.P > 0 ? (L.P - nominal.P) / nominal.P : 0, lost: L.P <= 0 && nominal.P > 0 };
+  }).sort((a, b) => (b.lost - a.lost) || (Math.abs(b.dy || 0) - Math.abs(a.dy || 0)));
+  return { nominal, trials, sigmaPos, sigmaAng, meanP: mean(Ps), sdP: sd(Ps), p5: pct(0.05), sdY: Ys.length > 1 ? sd(Ys) : 0, meanY: mean(Ys), missed, sens, parts: parts.length };
+};
+
+/* ---------- parts list ---------- */
+const KEY_PARAMS = ['lambda', 'power', 'f', 'efl', 'd', 'D', 't', 'R', 'mat', 'angle', 'cutoff', 'edge', 'center', 'lines', 'fiberType', 'length', 'gdd', 'NA', 'mag'];
+LT.partsList = doc => {
+  const rows = new Map();
+  (lib.expandIfNeeded ? lib.expandIfNeeded(doc.objects) : doc.objects).forEach(o => {
+    const d = lib.get(o.type);
+    if (!d || o.hidden || d.annotation || o.type === 'group') return;
+    if (d.connection && o.type !== 'fiber') return;
+    if (!d.optics && !d.source && o.type !== 'fiber' && !/Detectors|Mechanics|optomech|Sources/i.test(d.category || '')) return;
+    const spec = KEY_PARAMS.filter(k => o.props[k] != null && o.props[k] !== '' && !(k === 'gdd' && !o.props[k]) && (d.params || []).some(p => p.key === k)).map(k => {
+      const p = d.params.find(q => q.key === k);
+      let v = o.props[k];
+      if (p.type === 'select' && p.options) { const opts = typeof p.options === 'function' ? p.options(o.props) : p.options; const hit = (opts || []).find(x => Array.isArray(x) && x[0] === v); if (hit) v = hit[1]; }
+      return `${p.label.replace(/\s*\(.*?\)/g, '')} ${v}${p.unit ? ' ' + p.unit : ''}`;
+    }).join('; ');
+    const key = (o.kindName || d.name) + '|' + spec;
+    const r = rows.get(key) || { name: o.kindName || d.name, category: d.category || '', spec, qty: 0, labels: [] };
+    r.qty++;
+    const lab = o.label && o.label.show !== false && o.label.text ? nameOf(o) : '';
+    if (lab && !r.labels.includes(lab)) r.labels.push(lab);
+    rows.set(key, r);
+  });
+  return [...rows.values()].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+};
+LT.partsCsv = list => LT.csv([['Qty', 'Part', 'Category', 'Specification', 'Labels in the figure']].concat(list.map(r => [r.qty, r.name, r.category, r.spec, r.labels.join(' ')])));
+
+/* ---------- laser safety ---------- */
+LT.sourceSafetyDefaults = (doc, o) => {
+  const p = o.props, sc = doc.style.scale || 10, gm = doc.style.gaussMag || 10;
+  const lam = p.lambda || (p.lmin && p.lmax ? (p.lmin + p.lmax) / 2 : 532);
+  const beam = Math.max(0.05, (p.beamWidth || 0.7) * sc / gm);                         // physical 1/e² diameter (mm)
+  const diff = 2 * (p.M2 || 1) * lam * 1e-6 / (Math.PI * beam / 2) * 1e3;              // full-angle diffraction divergence (mrad)
+  const set = Math.abs(p.divergence || 0) * 2 * Math.PI / 180 * 1e3;
+  return { P: p.power == null ? 1 : p.power, lambda: lam, beam, div: Math.max(diff, set), t: lam >= 400 && lam < 700 ? 0.25 : 10, pulsed: !!p.pulsed };
+};
+
+/* ---------- cavity sketches ---------- */
+LT.cavitySvg = c => {
+  if (!c.mode) return '';
+  const W = 300, Hh = 90, L = c.L, wMax = Math.max(c.mode.w1, c.mode.w2, c.mode.w0) * 1.15, x = z => 20 + z / L * (W - 40), y = w => Hh / 2 - w / wMax * (Hh / 2 - 8);
+  let top = '', bot = '';
+  for (let i = 0; i <= 80; i++) { const z = i / 80 * L, w = c.mode.w0 * Math.sqrt(1 + Math.pow((z - c.mode.z1) / c.mode.zR, 2)); top += (i ? ' L ' : 'M ') + x(z).toFixed(1) + ' ' + y(w).toFixed(1); bot += (i ? ' L ' : 'M ') + x(z).toFixed(1) + ' ' + (Hh - y(w)).toFixed(1); }
+  const mir = (xx, R, side) => { const r = Hh / 2 - 4, s = !R ? 0 : Math.max(-6, Math.min(6, 600 / R)) * side; return `<path d="M ${xx} 4 Q ${xx + s} ${Hh / 2} ${xx} ${Hh - 4}" fill="none" stroke="currentColor" stroke-width="2.4"/>`; };
+  return `<svg viewBox="0 0 ${W} ${Hh}" width="${W}" height="${Hh}" class="lt-svg" role="img" aria-label="Cavity mode envelope"><line x1="20" y1="${Hh / 2}" x2="${W - 20}" y2="${Hh / 2}" stroke="#9aa1ab" stroke-width="0.6" stroke-dasharray="3 3"/><path d="${top}" fill="none" stroke="#d62728" stroke-width="1.4"/><path d="${bot}" fill="none" stroke="#d62728" stroke-width="1.4"/><line x1="${x(c.mode.z1)}" y1="${y(c.mode.w0) - 4}" x2="${x(c.mode.z1)}" y2="${Hh - y(c.mode.w0) + 4}" stroke="#d62728" stroke-width="0.6"/>${mir(20, c.R1, 1)}${mir(W - 20, c.R2, -1)}</svg>`;
+};
+LT.stabilitySvg = c => {
+  const Wd = 150, s = 30, cx = Wd / 2, cy = Wd / 2, X = g => cx + g * s, Y = g => cy - g * s;
+  let path = '';
+  [[0.34, 2.2], [-2.2, -0.34]].forEach(([a, b]) => { let d = ''; for (let i = 0; i <= 40; i++) { const g1 = a + (b - a) * i / 40, g2 = 1 / g1; if (Math.abs(g2) > 2.3) continue; d += (d ? ' L ' : 'M ') + X(g1).toFixed(1) + ' ' + Y(g2).toFixed(1); } path += `<path d="${d}" fill="none" stroke="#5b8def" stroke-width="1.2"/>`; });
+  const g1 = Math.max(-2.3, Math.min(2.3, c.g1)), g2 = Math.max(-2.3, Math.min(2.3, c.g2));
+  return `<svg viewBox="0 0 ${Wd} ${Wd}" width="${Wd}" height="${Wd}" class="lt-svg" role="img" aria-label="Stability diagram"><rect x="${X(0)}" y="${Y(1)}" width="${s}" height="${s}" fill="#5b8def" opacity="0.12"/><rect x="${X(-1)}" y="${Y(0)}" width="${s}" height="${s}" fill="#5b8def" opacity="0.12"/><line x1="4" y1="${cy}" x2="${Wd - 4}" y2="${cy}" stroke="#9aa1ab" stroke-width="0.6"/><line x1="${cx}" y1="4" x2="${cx}" y2="${Wd - 4}" stroke="#9aa1ab" stroke-width="0.6"/>${path}<text x="${Wd - 6}" y="${cy - 4}" font-size="9" text-anchor="end" fill="currentColor">g₁</text><text x="${cx + 4}" y="12" font-size="9" fill="currentColor">g₂</text><circle cx="${X(g1)}" cy="${Y(g2)}" r="4" fill="${c.stable ? '#2ca02c' : '#d62728'}"/></svg>`;
+};
+
+/* ================= dialog ================= */
+const TABS = [['path', 'Beam path'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
+const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
+const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
+const note = text => el('div', { class: 'note', text });
+
+const pane = {};
+pane.path = box => {
+  const doc = S.doc, srcs = sources(doc);
+  if (!srcs.length) { box.append(note('Add a light source first: the report follows its beam element by element.')); return; }
+  const sel = el('select', {}, srcs.map(o => el('option', { value: o.id, text: nameOf(o) })));
+  const out = el('div', {});
+  let rep = null;
+  const run = () => {
+    rep = LT.beamPath(S.doc, sel.value);
+    out.innerHTML = '';
+    if (!rep.rows.length) { out.append(note('This source emits no traced beam.')); return; }
+    out.append(note(`Main beam at ${U.fmt(rep.lambda, 1)} nm, following the strongest branch at every split. Distances are physical (figure scale 1 : ${S.doc.style.scale || 10}).` + (rep.gaussian ? '' : ' Switch the beam model to Gaussian (Figure style) for beam radii and wavefront curvature.')));
+    out.append(table(['#', 'Element', 'Distance', 'Power', 'Radius (1/e²)', 'Wavefront R', 'Polarisation'], rep.rows.map((r, i) => [i, r.el, fmtLen(r.z), fmtP(r.P), r.w == null ? '—' : fmtLen(r.w), r.R == null ? '—' : fmtLen(r.R), r.pol])));
+  };
+  sel.onchange = run;
+  box.append(el('div', { class: 'field' }, el('label', {}, 'Source'), sel), out);
+  run();
+  return [btn('Download CSV', () => rep && U.download(new Blob([LT.beamPathCsv(rep)], { type: 'text/csv' }), 'beam_path.csv'))];
+};
+pane.tol = box => {
+  const doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && (d.category === 'Detectors' || d.fiberSink); });
+  if (!dets.length) { box.append(note('Add a detector (camera, photodiode, screen, spectrometer…): tolerances are judged by the light it receives.')); return; }
+  const tr = RNBX.canvas.trace || RNBX.trace(doc);
+  const sel = el('select', {}, dets.map(o => el('option', { value: o.id, text: nameOf(o) + (tr.hits[o.id] ? '' : ' (no light now)') })));
+  const lit = dets.find(o => tr.hits[o.id]); if (lit) sel.value = lit.id;
+  const pos = numField('Placement error σ', 0.1, { min: 0, step: 0.01 }, 'mm'), ang = numField('Angle error σ', 0.5, { min: 0, step: 0.1 }, 'mrad'), n = numField('Trials', 200, { min: 10, max: 2000, step: 10 });
+  const out = el('div', {});
+  const go = btn('Run', async () => {
+    go.disabled = true; out.innerHTML = ''; const prog = el('div', { class: 'note', text: 'Running…' }); out.append(prog);
+    try {
+      const r = await LT.tolerance(S.doc, { detId: sel.value, trials: Math.round(+n.inp.value || 200), sigmaPos: +pos.inp.value || 0, sigmaAng: +ang.inp.value || 0, onProgress: f => { prog.textContent = `Running… ${Math.round(f * 100)} %`; } });
+      out.innerHTML = '';
+      const pc = v => U.fmt(v * 100, 1) + ' %';
+      out.append(table(['', 'Value'], [
+        ['Nominal power', fmtP(r.nominal.P)],
+        ['Mean power (± σ)', `${fmtP(r.meanP)} ± ${fmtP(r.sdP)}` + (r.nominal.P > 0 ? ` (${pc(r.meanP / r.nominal.P)} of nominal)` : '')],
+        ['Worst 5 % of setups below', fmtP(r.p5)],
+        ['Beam position spread on the detector (σ)', fmtLen(r.sdY)],
+        ['Trials where the beam missed', `${r.missed} of ${r.trials}`],
+      ]));
+      const top = r.sens.filter(s => s.lost || Math.abs(s.dy || 0) > 1e-6 || Math.abs(s.dP) > 1e-4).slice(0, 8);
+      if (top.length) { out.append(el('h4', { text: 'Most sensitive parts (each turned by 1 mrad alone)' })); out.append(table(['Part', 'Beam moves', 'Power change'], top.map(s => [s.name, s.lost ? 'beam lost' : s.dy == null ? '—' : fmtLen(Math.abs(s.dy)) + ' per mrad', s.lost ? '−100 %' : pc(s.dP)]))); }
+      out.append(note(`${r.parts} optical parts perturbed by Gaussian errors (seeded, so a run repeats). Angles turn parts in the table plane; heights are not varied.`));
+    } catch (e) { out.innerHTML = ''; out.append(note(e.message)); }
+    go.disabled = false;
+  }, true);
+  box.append(el('div', { class: 'field' }, el('label', {}, 'Detector'), sel), pos.row, ang.row, n.row, out);
+  return [go];
+};
+pane.bom = box => {
+  const list = LT.partsList(S.doc);
+  if (!list.length) { box.append(note('No optical parts in the figure yet.')); return; }
+  box.append(note(`${list.reduce((s, r) => s + r.qty, 0)} parts in ${list.length} lines, grouped by type and specification.`));
+  box.append(table(['Qty', 'Part', 'Specification', 'Labels'], list.map(r => [r.qty, r.name, r.spec || '—', r.labels.join(', ') || '—'])));
+  return [btn('Copy as text', () => { const t = list.map(r => `${r.qty} × ${r.name}${r.spec ? ' (' + r.spec + ')' : ''}`).join('\n'); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => RNBX.toast('Parts list copied'), () => RNBX.toast('Copying is blocked here; use Download CSV', 'error')); }),
+    btn('Download CSV', () => U.download(new Blob([LT.partsCsv(list)], { type: 'text/csv' }), 'parts_list.csv'), true)];
+};
+pane.safety = box => {
+  const doc = S.doc, srcs = sources(doc).filter(o => o.props.power != null);
+  box.append(note('Ocular MPE for a single CW exposure (ANSI Z136.1-2014, Table 5a, point source; IEC 60825-1 gives the same values). A planning aid, not a replacement for your laser safety officer or the laser\'s classification label. Pulsed lasers need the repetitive-pulse rules, which are not applied here: their average power is treated as CW.'));
+  const rows = el('div', {});
+  const addRow = (title, init) => {
+    const f = { P: numField('Power', init.P, { min: 0 }, 'mW'), lambda: numField('Wavelength', init.lambda, { min: 315, max: 1e6 }, 'nm'), beam: numField('Beam diameter 1/e²', U.round(init.beam, 3), { min: 0.01 }, 'mm'), div: numField('Divergence, full angle', U.round(init.div, 3), { min: 0 }, 'mrad'), t: numField('Exposure', init.t, { min: 0.001, max: 10 }, 's') };
+    const res = el('div', { class: 'readout' });
+    const calc = () => {
+      const r = LC().laserSafety({ P: +f.P.inp.value, lambda: +f.lambda.inp.value, t: +f.t.inp.value, beam: +f.beam.inp.value, div: +f.div.inp.value });
+      if (r.error) { res.textContent = r.error; return; }
+      res.innerHTML = `MPE <b>${U.fmt(r.mpe * 1e3, 4)} mW/cm²</b> (${U.esc(r.rule)}, ${U.fmt(r.aperture, 2)} mm aperture) · eye exposure ${U.fmt(r.irradiance * 1e3, 4)} mW/cm² = ${U.fmt(r.ratio, 3)} × MPE`
+        + (r.hazardous ? `<br><b>Hazardous to the eye.</b> Eyewear optical density ≥ <b>OD ${U.fmt(r.OD, 1)}</b> at ${U.fmt(+f.lambda.inp.value, 1)} nm · NOHD ${Number.isFinite(r.NOHD) ? '<b>' + U.fmt(r.NOHD, 2) + ' m</b>' : '<b>unbounded</b> (no divergence)'}` : '<br>Below the MPE for this exposure: no eyewear OD needed for this time (look at it longer and the limit falls).')
+        + (init.pulsed ? '<br><i>Pulsed source: check the single-pulse and repetitive-pulse limits too.</i>' : '');
+    };
+    Object.values(f).forEach(x => { x.inp.oninput = calc; });
+    rows.append(el('div', { class: 'lt-card' }, el('h4', { text: title }), el('div', { class: 'lt-grid' }, Object.values(f).map(x => x.row)), res));
+    calc();
+  };
+  srcs.forEach(o => addRow(nameOf(o), LT.sourceSafetyDefaults(doc, o)));
+  if (!srcs.length) addRow('A laser', { P: 5, lambda: 633, beam: 1, div: 1, t: 0.25 });
+  box.append(rows);
+  return [btn('Add another laser', () => addRow('Another laser', { P: 5, lambda: 1064, beam: 2, div: 1, t: 10 }))];
+};
+pane.cavity = box => {
+  const sel = S.selection.map(RNBX.getObj).find(o => o && o.type === 'cavity');
+  const lam0 = sel ? sel.props.lam0 : 1064;
+  const f = { L: numField('Mirror spacing L', sel ? U.round(lam0 * lam0 / (2 * sel.props.fsr) * 1e-6, 4) : 100, { min: 0.001 }, 'mm'), R1: numField('Mirror 1 radius (0 = flat)', sel ? sel.props.Rc1 || 0 : 0, {}, 'mm'), R2: numField('Mirror 2 radius (0 = flat)', sel ? sel.props.Rc2 || 0 : 200, {}, 'mm'),
+    r1: numField('Mirror 1 reflectance', sel ? sel.props.R1 : 0.99, { min: 0, max: 0.999999, step: 0.001 }), r2: numField('Mirror 2 reflectance', sel ? sel.props.R2 : 0.99, { min: 0, max: 0.999999, step: 0.001 }), lambda: numField('Wavelength', lam0, { min: 150 }, 'nm'), n: numField('Index inside', 1, { min: 1, step: 0.01 }) };
+  const res = el('div', { class: 'readout' }), pics = el('div', { class: 'lt-pics' });
+  const calc = () => {
+    const c = LC().cavity({ L: +f.L.inp.value, R1: +f.R1.inp.value, R2: +f.R2.inp.value, r1: +f.r1.inp.value, r2: +f.r2.inp.value, lambda: +f.lambda.inp.value, n: +f.n.inp.value || 1 });
+    c.R1 = +f.R1.inp.value; c.R2 = +f.R2.inp.value;
+    let h = `g₁ = ${U.fmt(c.g1, 4)}, g₂ = ${U.fmt(c.g2, 4)}, g₁g₂ = ${U.fmt(c.g1g2, 4)} · <b>${!c.stable ? 'unstable' : c.marginal ? 'on the stability edge' : 'stable'}</b>`;
+    h += `<br>FSR <b>${fmtHz(c.fsr)}</b> · finesse <b>${U.fmt(c.finesse, 4)}</b> · linewidth ${fmtHz(c.linewidth)} · photon lifetime ${U.fmt(c.lifetime * 1e9, 4)} ns · peak transmission ${U.fmt(c.peakT * 100, 3)} %`;
+    if (c.mode) h += `<br>Mode waist <b>${fmtLen(c.mode.w0)}</b> at ${fmtLen(c.mode.z1)} from mirror 1 · Rayleigh range ${fmtLen(c.mode.zR)} · spot on mirror 1 ${fmtLen(c.mode.w1)}, mirror 2 ${fmtLen(c.mode.w2)} · transverse modes every ${fmtHz(c.mode.transverse)}`;
+    else if (c.stable) h += '<br>' + (c.note || 'No confined Gaussian mode.');
+    res.innerHTML = h;
+    pics.innerHTML = LT.cavitySvg(c) + LT.stabilitySvg(c);
+  };
+  Object.values(f).forEach(x => { x.inp.oninput = calc; });
+  box.append(note(sel ? 'Started from the selected Fabry–Pérot cavity (spacing from its FSR).' : 'Two-mirror resonator: concave radii are positive. The point on the stability diagram must sit in a shaded region.'), el('div', { class: 'lt-grid' }, Object.values(f).map(x => x.row)), res, pics);
+  calc();
+  if (sel) return [btn('Apply radii to the selected cavity', () => { RNBX.history.checkpoint('cavity-radii'); sel.props.Rc1 = +f.R1.inp.value; sel.props.Rc2 = +f.R2.inp.value; RNBX.changed(); RNBX.inspector.build(); RNBX.toast('Mirror radii set on the cavity'); }, true)];
+};
+
+LT.open = (tab = 'path') => {
+  const body = el('div', { class: 'lt-body' }), foot = el('div', { class: 'lt-foot' });
+  const tabs = el('div', { class: 'seg lt-tabs', role: 'tablist' });
+  const show = t => {
+    tabs.querySelectorAll('button').forEach(b => { b.classList.toggle('active', b.dataset.tab === t); b.setAttribute('aria-selected', b.dataset.tab === t ? 'true' : 'false'); });
+    body.innerHTML = ''; foot.innerHTML = '';
+    const extra = pane[t](body) || [];
+    foot.append(...extra);
+    U.track('labtools-' + t);
+  };
+  TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  m.root.classList.add('lt-modal');
+  show(TABS.some(x => x[0] === tab) ? tab : 'path');
+  return m;
+};
+})();
