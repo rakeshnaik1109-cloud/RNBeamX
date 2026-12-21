@@ -36,6 +36,9 @@ RNBX.isVertical = obj => obj && (obj.axis === 'up' || obj.axis === 'down');
 const geoCache = new Map(), rcwaCache = new Map(), rcwaPending = new Set(), rcwaNear = new Map();
 let redrawQueued = false;
 const cacheSet = (m, k, v) => { if (m.size > 600) m.clear(); m.set(k, v); return v; };
+/* group-velocity dispersion (fs²/mm) of a glass at a wavelength, cached */
+const gvdCache = new Map();
+const gvdOf = (mat, nm) => { const k = mat + '|' + nm; return gvdCache.has(k) ? gvdCache.get(k) : cacheSet(gvdCache, k, RNBX.labcalc && O.MATERIALS[mat] && O.MATERIALS[mat].B ? RNBX.labcalc.gvd(mat, nm) : 0); };
 function gratingOrders(obj, def, fromTop, u, lam) {
   const RC = RNBX.rcwa, TF = RNBX.thinfilm, props = obj.props, pat = props.pattern;
   if (!RC || !TF || !pat) return null;
@@ -232,7 +235,7 @@ RNBX.trace = function trace(doc) {
   const gauss = doc.style.beamModel === 'gaussian';
   const gMag = doc.style.gaussMag || 10;            // drawn width exaggeration
   const ghosts = doc.style.ghosts && doc.style.ghosts !== 'off' ? doc.style.ghosts : null;
-  const segments = [], hits = {}, fiberLight = {};
+  const segments = [], hits = {}, fiberLight = {}, coupling = {};
   sources.forEach(s => { if (s.viaFiber) { const fl = fiberLight[s.viaFiber] = fiberLight[s.viaFiber] || {}; fl[s.lambda] = (fl[s.lambda] || 0) + (s.Pin || s.P); } });
 
   const startQ = (r, lamNm, M2) => O.qWaist(Math.max(1e-4, Math.abs(r.w || 0.35) * scale / gMag), lamNm * 1e-6, M2 || 1);
@@ -248,6 +251,10 @@ RNBX.trace = function trace(doc) {
     const h = hits[obj.id] = hits[obj.id] || { P: 0, lambdas: {}, fields: {}, parts: {} };
     h.P += ray.P;
     h.lambdas[ray.lambda] = (h.lambdas[ray.lambda] || 0) + ray.P;
+    if (ray.tau > 0) {
+      const pk = ray.src + '|' + U.round(ray.lambda, 4), pl = (h.pulses = h.pulses || {});
+      if (!pl[pk] || ray.P > pl[pk].P) pl[pk] = { P: ray.P, lambda: ray.lambda, tau0: ray.tau, gdd: ray.gdd || 0, src: ray.src };
+    }
     // where and how each beam lands (for "Show what it records"): position, direction, 1/e² radius in physical mm, phase, polarisation
     if (ray.o && Array.isArray(ray.d) && (h.img = h.img || []).length < 200)
       h.img.push({ o: ray.o, d: ray.d, P: ray.P, lambda: ray.lambda, src: ray.src, ph: phaseOf(ray), E: ray.E || null, color: ray.color,
@@ -325,7 +332,7 @@ RNBX.trace = function trace(doc) {
         let patch = refl(), dw = ray.dw, q = {};
         if (s.f) { const f = s.f / scale; if (!vert) patch.d = lensDeflect(patch.d, s, hit, f); dw = dw - w / f; q = lensQ(f); }
         const piezo = (s.obj.props.piezo || 0) * 2e-6;   // nm → mm, double pass
-        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R))), opl: ray.opl + piezo, phx: ray.phx + Math.PI })));
+        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       }
       case 'splitter': {
@@ -442,7 +449,7 @@ RNBX.trace = function trace(doc) {
           if (ray.E) { const Et = [C.scale(ray.E[0], Math.sqrt(1 - R.Rp)), C.scale(ray.E[1], Math.sqrt(1 - R.Rs))]; tPatch = { E: Et, P: O.powerJ(Et) }; }
           else tPatch = { P: ray.P * (1 - (R.Rs + R.Rp) / 2) };
         }
-        out.push(child(ray, Object.assign({}, base, qn, tPatch, { d: td, inside: entering ? s.poly : null, nmed: n2 })));
+        out.push(child(ray, Object.assign({}, base, qn, tPatch, { d: td, inside: entering ? s.poly : null, nmed: n2, gmat: entering ? s.mat : null })));
         break;
       }
       case 'iface': {
@@ -460,7 +467,7 @@ RNBX.trace = function trace(doc) {
         const dw = (n1 * ray.dw - w * Pw) / n2;
         let qp = {};
         if (qa) { const Cq = -Pw / scale / n2, Dq = n1 / n2; qp = { q: O.cdiv(qa, { re: Cq * qa.re + Dq, im: Cq * qa.im }) }; }
-        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, nmed: n2, glass: n2 > 1.0001 })));
+        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, nmed: n2, glass: n2 > 1.0001, gmat: (fwd ? s.matB : s.matA) === 'air' ? null : (fwd ? s.matB : s.matA) })));
         break;
       }
       case 'aom': {
@@ -542,8 +549,24 @@ RNBX.trace = function trace(doc) {
         const tdef = RNBX.lib.get(target.type);
         const port = tdef && tdef.port ? tdef.port(target.props) : { o: [4, 0], d: [1, 0] };
         const fl = fiberLight[link.id] = fiberLight[link.id] || {};
+        let eff = U.clamp(link.props.eff == null ? 0.8 : link.props.eff, 0, 1);
+        if (link.props.couple === 'mode' && RNBX.labcalc) {
+          // calculated coupling: the arriving beam (its q in the Gaussian model, else a collimated beam of the
+          // drawn radius) through the coupling lens onto the fibre face, overlapped with the fibre's mode
+          const lamMm = ray.lambda * 1e-6, M2 = ray.M2 || 1, f = Math.max(0, +link.props.inLens || 0);
+          const wDraw = Math.max(1e-4, Math.abs(w) * scale / gMag);
+          const q0 = qa || O.qWaist(wDraw, lamMm, M2), wIn = O.qRadius(q0, lamMm, M2);
+          const qF = f > 0 ? O.qProp(O.qLens(q0, f), f) : q0;
+          const ang = Math.acos(U.clamp(Math.abs(V.dot(d, s.n)), 0, 1));     // angle to the coupler's axis
+          const ftp = RNBX.lib.fiberType(link.props);
+          const fib = { sm: !!ftp.sm, core: ftp.coreUm || 9, na: ftp.na || 0.14, mfd: +link.props.mfd || 0 };
+          // behind a lens a tilted beam lands off-centre (f·θ); on a bare fibre it arrives tilted
+          const cp = RNBX.labcalc.fiberCoupling({ q: qF, lambda: ray.lambda, M2, fiber: fib, tilt: f > 0 ? 0 : ang, offset: f > 0 ? f * Math.tan(ang) : 0, wIn: f > 0 ? wIn : 0 });
+          eff = U.clamp(cp.eta, 0, 1);
+          const prev = coupling[link.id];
+          if (!prev || ray.P > prev.Pin) coupling[link.id] = Object.assign(cp, { Pin: ray.P, lambda: ray.lambda, wIn, angle: ang, lens: f, fiberName: ftp.name });
+        }
         fl[ray.lambda] = (fl[ray.lambda] || 0) + ray.P;
-        const eff = U.clamp(link.props.eff == null ? 0.8 : link.props.eff, 0, 1);
         if (tdef && tdef.fiberSink) { record(target, Object.assign({}, ray, { P: ray.P * eff })); break; }
         // the fibre type sets the output: PM keeps the polarisation, multimode gives a bigger, worse beam
         const ft = RNBX.lib.fiberType(link.props), keepPol = !!ft.pm;
@@ -669,7 +692,7 @@ RNBX.trace = function trace(doc) {
         break;
       }
       case 'pass':
-        out.push(child(ray, Object.assign({}, base)));
+        out.push(child(ray, Object.assign({}, base, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       case 'absorb':
       default:
@@ -738,6 +761,7 @@ RNBX.trace = function trace(doc) {
     const w = ray.w + ray.dw * len;
     const nm = ray.inside || ray.glass ? (ray.nmed || 1) : 1;
     const base = { o: end, last: bi, s: ray.s + len, opl: ray.opl + len * scale * nm, w, ignore: null, vlast: null, q: ray.q ? O.qProp(ray.q, len * scale) : null, tS: tEnd };
+    if (ray.tau && ray.gmat && nm > 1) base.gdd = (ray.gdd || 0) + gvdOf(ray.gmat, ray.lambda) * len * scale;   // pulses: material dispersion in glass
     const out = [];
     interact(ray, s, end, base, out, { vertical: false, index: bi });
     for (const r of out) queue.push(r);
@@ -765,7 +789,7 @@ RNBX.trace = function trace(doc) {
     h.interf = best;
     delete h.parts;
   });
-  return { segments, hits, fiberLight, truncated: segments.length >= MAX_SEGMENTS };
+  return { segments, hits, fiberLight, coupling, truncated: segments.length >= MAX_SEGMENTS };
 };
 
 RNBX.getObjIn = (doc, id) => doc.objects.find(o => o.id === id);

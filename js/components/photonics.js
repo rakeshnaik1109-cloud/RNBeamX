@@ -17,10 +17,12 @@ const spectral = [
 lib.register({
   type: 'cavity', name: 'Optical cavity (Fabry–Pérot)', abbr: 'FP', category: 'Modulators & nonlinear',
   keywords: 'cavity resonator fabry perot etalon interferometer finesse enhancement',
-  defaults: { L: 12, d: 8, R1: 0.95, R2: 0.95, lam0: 1064, fsr: 1, detune: 0 },
+  defaults: { L: 12, d: 8, R1: 0.95, R2: 0.95, lam0: 1064, fsr: 1, detune: 0, Rc1: 0, Rc2: 0 },
   params: [{ key: 'L', label: 'Mirror spacing (drawn)', type: 'number', unit: 'mm', min: 1, max: 200, step: 0.5 }, P.diameter(),
     { key: 'R1', label: 'Input mirror R', type: 'range', min: 0, max: 0.9999, step: 0.001 },
-    { key: 'R2', label: 'Output mirror R', type: 'range', min: 0, max: 0.9999, step: 0.001 }, ...spectral],
+    { key: 'R2', label: 'Output mirror R', type: 'range', min: 0, max: 0.9999, step: 0.001 }, ...spectral,
+    { key: 'Rc1', label: 'Input mirror radius of curvature (0 = flat)', type: 'number', unit: 'mm', min: -1e5, max: 1e5, step: 1, hint: 'with the spacing set by the FSR, gives the stability and the cavity mode' },
+    { key: 'Rc2', label: 'Output mirror radius of curvature (0 = flat)', type: 'number', unit: 'mm', min: -1e5, max: 1e5, step: 1 }],
   hint: 'Transmission follows the Airy function: full transmission on resonance, reflection off resonance.',
   snap: 'perp', mount: true, labelPos: [0, 7.5],
   bbox: p => [-p.L / 2 - 1.5, -p.d / 2, p.L / 2 + 1.5, p.d / 2],
@@ -36,6 +38,35 @@ lib.register({
   },
   optics: p => [{ kind: 'cavity', a: [-p.L / 2, -p.d / 2], b: [-p.L / 2, p.d / 2], span: p.L }],
   solid: (p, bh) => [{ kind: 'cyl', x: [-p.L / 2 - 1.5, -p.L / 2], r: [p.d / 2, p.d / 2], mat: 'mirror' }, { kind: 'cyl', x: [p.L / 2, p.L / 2 + 1.5], r: [p.d / 2, p.d / 2], mat: 'mirror' }, { kind: 'cyl', x: [-p.L / 2, p.L / 2], r: [p.d * 0.18, p.d * 0.18], mat: { color: '#c8d3e0', alpha: 0.25 } }],
+});
+
+/* ---------- pulse compressor / stretcher ----------
+   A prism or grating pair (or a stretcher) drawn as one box: pulses passing
+   through gain the set group-delay dispersion; detectors report the width. */
+lib.register({
+  type: 'compressor', name: 'Pulse compressor (GDD)', abbr: 'PC', category: 'Modulators & nonlinear',
+  keywords: 'pulse compressor stretcher prism pair grating pair treacy gdd dispersion chirp ultrafast femtosecond cpa',
+  defaults: { gdd: -1000, look: 'prisms', L: 18, H: 7 },
+  params: [{ key: 'gdd', label: 'Group-delay dispersion', type: 'number', unit: 'fs²', min: -1e7, max: 1e7, step: 10, hint: 'negative compresses pulses chirped by glass; positive stretches them' },
+    { key: 'look', label: 'Inside', type: 'select', options: [['prisms', 'Prism pair'], ['gratings', 'Grating pair (Treacy)'], ['box', 'Plain box']] },
+    { key: 'L', label: 'Length', type: 'number', unit: 'mm', min: 6, max: 80, step: 0.5 }, { key: 'H', label: 'Height', type: 'number', unit: 'mm', min: 3, max: 40, step: 0.5 }],
+  variants: [{ name: 'Pulse stretcher (positive GDD)', props: { gdd: 20000, look: 'gratings' }, keywords: 'stretcher chirped pulse amplification cpa' }],
+  hint: 'Adds a fixed GDD to pulsed beams (lasers with a pulse duration); the beam passes straight through.',
+  snap: 'perp', mount: true, labelPos: [0, 6],
+  bbox: p => [-p.L / 2, -p.H / 2, p.L / 2, p.H / 2],
+  draw(p, S) {
+    const L = p.L, h = p.H / 2;
+    let s = H.rect(S, -L / 2, -h, L, 2 * h, S.shaded ? '#f3f5f8' : '#ffffff', 'rx="0.6"');
+    if (p.look === 'prisms') {
+      const tri = (x, up) => `<path d="M ${n(x - L * 0.13)} ${n(up ? h * 0.7 : -h * 0.7)} L ${n(x + L * 0.13)} ${n(up ? h * 0.7 : -h * 0.7)} L ${n(x)} ${n(up ? -h * 0.7 : h * 0.7)} Z" fill="${S.fill('glass')}" ${H.stroke(S, 0.8)}/>`;
+      s += tri(-L * 0.22, true) + tri(L * 0.22, false);
+    } else if (p.look === 'gratings') {
+      [-1, 1].forEach(k => { const x = k * L * 0.25; s += H.rect(S, x - 0.5, -h * 0.75, 1, h * 1.5, S.fill('metal')); for (let y = -h * 0.7; y < h * 0.7; y += 0.6) s += H.line(S, x + k * 0.5, y, x + k * 0.9, y + 0.3, '', 0.5); });
+    }
+    return s;
+  },
+  optics: p => [{ kind: 'pass', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2], gdd: +p.gdd || 0 }],
+  solid: (p, bh) => [{ kind: 'box', x: [-p.L / 2, p.L / 2], y: [-p.H / 2, p.H / 2], z: [bh - p.H / 2, bh + p.H / 2], mat: 'body' }],
 });
 
 /* ---------- ring resonator / waveguide chip ---------- */

@@ -19,11 +19,13 @@ const plateMount = (x, d, bh) => ({ kind: 'box', x: [x, x + 1.1], y: [-d / 2 - 0
 /* ================= Mirrors & splitters ================= */
 lib.register({
   type: 'mirror', name: 'Mirror', abbr: 'M', category: 'Mirrors & splitters', keywords: 'mirror dielectric silver gold steering',
-  defaults: { d: 8, t: 1.3, R: 1, coating: 'silver', piezo: 0 },
+  defaults: { d: 8, t: 1.3, R: 1, coating: 'silver', piezo: 0, gdd: 0 },
   params: [P.diameter(), P.thick(), { key: 'R', label: 'Reflectance', type: 'range', min: 0, max: 1, step: 0.01 },
     { key: 'piezo', label: 'Piezo displacement', type: 'number', unit: 'nm', step: 10, hint: 'shifts interference phase; animate it to move fringes', animatable: true },
+    { key: 'gdd', label: 'GDD per bounce (chirped mirror)', type: 'number', unit: 'fs²', min: -1e5, max: 1e5, step: 10, hint: 'group-delay dispersion added to pulses that reflect here; negative compensates glass' },
     { key: 'coating', label: 'Look', type: 'select', options: [['silver', 'Silver / dielectric'], ['gold', 'Gold'], ['dark', 'Dark substrate']] }],
-  variants: [{ name: 'Gold mirror', props: { coating: 'gold' }, keywords: 'gold infrared' }],
+  variants: [{ name: 'Gold mirror', props: { coating: 'gold' }, keywords: 'gold infrared' },
+    { name: 'Chirped mirror (negative GDD)', props: { gdd: -100, coating: 'dark' }, keywords: 'chirped mirror dispersive gdd dispersion compensation ultrafast femtosecond' }],
   snap: 'mirror', mount: true, labelPos: [0, 7],
   bbox: p => [-0.2, -p.d / 2, p.t, p.d / 2],
   draw(p, S) {
@@ -35,7 +37,7 @@ lib.register({
     if (!S.shaded) for (let y = -p.d / 2 + 1; y < p.d / 2 - 0.2; y += 1.1) s += H.line(S, p.t, y, p.t + 0.8, y - 0.8, '', 0.7);
     return s;
   },
-  optics: p => [{ kind: 'mirror', a: [0, -p.d / 2], b: [0, p.d / 2], R: p.R }],
+  optics: p => [{ kind: 'mirror', a: [0, -p.d / 2], b: [0, p.d / 2], R: p.R, gdd: +p.gdd || 0 }],
   solid: (p, bh) => [{ kind: 'cyl', x: [0, p.t], r: [p.d / 2, p.d / 2], mat: p.coating === 'gold' ? 'gold' : 'mirror' }, plateMount(p.t, p.d, bh)],
 });
 

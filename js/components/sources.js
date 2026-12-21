@@ -33,12 +33,12 @@ function rays(p, lambdas, o = [0, 0]) {
     const W = (p.beamWidth || 0.7) / 2, dv = Math.tan(U.rad(p.divergence || 0));
     return lambdas.flatMap(l => Array.from({ length: N }, (_, i) => {
       const f = -1 + 2 * i / (N - 1), J = RNBX.optics.jones(p.pol, p.polAngle);
-      return { o: [o[0], o[1] + f * W], d: [1, f * dv], lambda: l, P: P / N, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P / N)) : null, w: 0, dw: 0, ray: true, pulsed: !!p.pulsed, color: p.color || null };
+      return { o: [o[0], o[1] + f * W], d: [1, f * dv], lambda: l, P: P / N, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P / N)) : null, w: 0, dw: 0, ray: true, pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, color: p.color || null };
     }));
   }
   return lambdas.map(l => {
     const J = RNBX.optics.jones(p.pol, p.polAngle);
-    return { o, d: [1, 0], lambda: l, P, M2: p.M2 || 1, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P)) : null, w: (p.beamWidth || 0.7) / 2, dw: Math.tan(U.rad(p.divergence || 0)), pulsed: !!p.pulsed, color: p.color || null };
+    return { o, d: [1, 0], lambda: l, P, M2: p.M2 || 1, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P)) : null, w: (p.beamWidth || 0.7) / 2, dw: Math.tan(U.rad(p.divergence || 0)), pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, color: p.color || null };
   });
 }
 
@@ -158,11 +158,12 @@ function laserSolid(p, bh) {
 lib.register({
   type: 'laser', name: 'Laser (CW)', abbr: 'Laser', category: 'Sources', labelTemplate: 'Laser {lambda} nm',
   keywords: 'laser source cw diode helium neon nd yag',
-  defaults: { lambda: 532, extra: '', power: 10, beamWidth: 0.7, divergence: 0, pol: 'H', polAngle: 0, pulsed: false, color: '', L: 16, H: 6, text: '', body: 'auto' },
+  defaults: { lambda: 532, extra: '', power: 10, beamWidth: 0.7, divergence: 0, pol: 'H', polAngle: 0, pulsed: false, tau: 100, color: '', L: 16, H: 6, text: '', body: 'auto' },
   params: [
     { key: 'lambda', label: 'Wavelength', type: 'wavelength', unit: 'nm', min: 150, max: 12000, step: 1 },
     { key: 'extra', label: 'Extra lines (nm, comma-separated)', type: 'text', placeholder: 'e.g. 1064' },
     { key: 'pulsed', label: 'Pulsed (animates as pulses)', type: 'bool' },
+    { key: 'tau', label: 'Pulse duration (FWHM, 0 = not tracked)', type: 'number', unit: 'fs', min: 0, max: 1e6, step: 1, show: p => p.pulsed, hint: 'transform-limited Gaussian pulse; detectors report its width after the GDD of the glass it crossed' },
     ...polParams, ...beamParams,
     { key: 'L', label: 'Body length', type: 'number', unit: 'mm', min: 4, max: 60, step: 0.5 },
     { key: 'H', label: 'Body height', type: 'number', unit: 'mm', min: 2, max: 30, step: 0.5 },

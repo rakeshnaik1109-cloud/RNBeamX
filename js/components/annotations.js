@@ -39,17 +39,18 @@ const boxExit = (c, d, box) => {
 /* ================= Connections ================= */
 /* fibre types: look (jacket colour, thickness, pattern) and what they do to the light.
    m2 = beam quality of the light leaving the far end (single-mode ≈ 1), wk = output beam
-   size factor, pm = keeps the polarisation (every other fibre scrambles it) */
+   size factor, pm = keeps the polarisation (every other fibre scrambles it); sm = single-mode,
+   coreUm / na = core diameter (µm) and numerical aperture for the calculated coupling */
 lib.FIBER_TYPES = {
-  smf: { name: 'Single-mode (SMF, 9/125 µm)', color: null, k: 1, m2: 1, wk: 1, core: '9 µm', na: 0.14 },
-  mmf: { name: 'Multimode OM1/OM2 (62.5 or 50 µm, orange)', color: '#f08a24', k: 1.15, m2: 12, wk: 1.6, core: '50–62.5 µm', na: 0.2 },
-  om3: { name: 'Multimode OM3/OM4 (50 µm laser-optimised, aqua)', color: '#35bfc8', k: 1.15, m2: 10, wk: 1.5, core: '50 µm', na: 0.2 },
-  lmmf: { name: 'Large-core multimode (105–400 µm, NA 0.22)', color: '#d9661f', k: 1.35, m2: 40, wk: 2.2, core: '105–400 µm', na: 0.22 },
-  pm: { name: 'Polarisation-maintaining (PANDA)', color: '#3a6fb5', k: 1, m2: 1, wk: 1, pm: true, pattern: 'stripe', core: '6 µm', na: 0.12 },
-  pcf: { name: 'Photonic-crystal / hollow-core', color: '#8a63d2', k: 1.1, m2: 1.1, wk: 1, pattern: 'double', core: '5–30 µm', na: 0.05 },
-  bundle: { name: 'Fibre bundle (imaging / collection)', color: '#2b2f36', k: 2.4, m2: 60, wk: 2.5, pattern: 'ribs', core: 'many fibres', na: 0.22 },
-  armoured: { name: 'Armoured patch cable (steel spiral)', color: '#8f969f', k: 2, m2: 1, wk: 1, pattern: 'spiral', core: 'SMF inside', na: 0.14 },
-  pof: { name: 'Plastic optical fibre (POF, 1 mm)', color: '#1d1f23', k: 1.6, m2: 80, wk: 2.5, core: '980 µm', na: 0.5 },
+  smf: { sm: true, coreUm: 8.2, name: 'Single-mode (SMF, 9/125 µm)', color: null, k: 1, m2: 1, wk: 1, core: '9 µm', na: 0.14 },
+  mmf: { coreUm: 62.5, name: 'Multimode OM1/OM2 (62.5 or 50 µm, orange)', color: '#f08a24', k: 1.15, m2: 12, wk: 1.6, core: '50–62.5 µm', na: 0.2 },
+  om3: { coreUm: 50, name: 'Multimode OM3/OM4 (50 µm laser-optimised, aqua)', color: '#35bfc8', k: 1.15, m2: 10, wk: 1.5, core: '50 µm', na: 0.2 },
+  lmmf: { coreUm: 105, name: 'Large-core multimode (105–400 µm, NA 0.22)', color: '#d9661f', k: 1.35, m2: 40, wk: 2.2, core: '105–400 µm', na: 0.22 },
+  pm: { sm: true, coreUm: 5, name: 'Polarisation-maintaining (PANDA)', color: '#3a6fb5', k: 1, m2: 1, wk: 1, pm: true, pattern: 'stripe', core: '6 µm', na: 0.12 },
+  pcf: { sm: true, coreUm: 10, name: 'Photonic-crystal / hollow-core', color: '#8a63d2', k: 1.1, m2: 1.1, wk: 1, pattern: 'double', core: '5–30 µm', na: 0.05 },
+  bundle: { coreUm: 1000, name: 'Fibre bundle (imaging / collection)', color: '#2b2f36', k: 2.4, m2: 60, wk: 2.5, pattern: 'ribs', core: 'many fibres', na: 0.22 },
+  armoured: { sm: true, coreUm: 8.2, name: 'Armoured patch cable (steel spiral)', color: '#8f969f', k: 2, m2: 1, wk: 1, pattern: 'spiral', core: 'SMF inside', na: 0.14 },
+  pof: { coreUm: 980, name: 'Plastic optical fibre (POF, 1 mm)', color: '#1d1f23', k: 1.6, m2: 80, wk: 2.5, core: '980 µm', na: 0.5 },
 };
 lib.fiberType = p => lib.FIBER_TYPES[p.fiberType] || lib.FIBER_TYPES.smf;
 
@@ -57,10 +58,13 @@ lib.register({
   type: 'fiber', name: 'Optical fibre', abbr: '', category: 'Connections', connection: true, autoLabel: false,
   keywords: 'fiber fibre patch cable single mode multimode pm om3 om4 large core bundle armoured pcf hollow core plastic pof',
   tool: 'fiber', hint: 'Click a fibre coupler, then a second coupler.',
-  defaults: { from: '', to: '', fiberType: 'smf', eff: 0.8, colorMode: 'light', color: '', width: 0.9, bend: 0.45, coil: false, length: 40, boots: false },
+  defaults: { from: '', to: '', fiberType: 'smf', eff: 0.8, couple: 'fixed', inLens: 11, mfd: 0, colorMode: 'light', color: '', width: 0.9, bend: 0.45, coil: false, length: 40, boots: false },
   params: [
     { key: 'fiberType', label: 'Fibre type', type: 'select', options: () => Object.entries(lib.FIBER_TYPES).map(([k, t]) => [k, t.name]), hint: 'PM keeps the polarisation; multimode fibres give a larger, less coherent output beam' },
-    { key: 'eff', label: 'Coupling efficiency', type: 'range', min: 0, max: 1, step: 0.01 },
+    { key: 'couple', label: 'Coupling', type: 'select', options: [['fixed', 'Set efficiency'], ['mode', 'Calculated from the beam (mode overlap)']], hint: 'Calculated: the arriving beam goes through the coupling lens and is overlapped with the fibre mode (single-mode) or the core and NA (multimode)' },
+    { key: 'eff', label: 'Coupling efficiency', type: 'range', min: 0, max: 1, step: 0.01, show: p => p.couple !== 'mode' },
+    { key: 'inLens', label: 'Coupling lens focal length (0 = bare fibre)', type: 'number', unit: 'mm', min: 0, max: 500, step: 0.1, show: p => p.couple === 'mode' },
+    { key: 'mfd', label: 'Mode-field diameter (0 = from core and NA)', type: 'number', unit: 'µm', min: 0, max: 100, step: 0.1, show: p => p.couple === 'mode' && !!lib.fiberType(p).sm },
     { key: 'colorMode', label: 'Colour', type: 'select', options: [['light', 'Colour of the light inside'], ['jacket', 'Jacket colour']] },
     { key: 'color', label: 'Jacket colour', type: 'color', allowEmpty: true },
     { key: 'width', label: 'Line weight', type: 'number', unit: 'pt', min: 0.25, max: 6, step: 0.05 },

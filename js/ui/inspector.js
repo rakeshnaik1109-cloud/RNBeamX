@@ -319,6 +319,31 @@ Ins.raySpotCsv = obj => {
 };
 
 /* ---------- readouts (physics feedback) ---------- */
+const fmtLen = mm => !Number.isFinite(mm) ? '∞' : Math.abs(mm) >= 1 ? U.fmt(mm, 3) + ' mm' : U.fmt(mm * 1000, 2) + ' µm';
+const fmtHz = f => f >= 1e9 ? U.fmt(f / 1e9, 3) + ' GHz' : f >= 1e6 ? U.fmt(f / 1e6, 3) + ' MHz' : f >= 1e3 ? U.fmt(f / 1e3, 3) + ' kHz' : U.fmt(f, 3) + ' Hz';
+/* calculated fibre coupling (tracer result for the strongest beam reaching the coupler) */
+function couplingHtml(cp) {
+  const pc = v => U.fmt(v * 100, 2) + ' %';
+  let h = `<b>Coupling ${pc(cp.eta)}</b> at ${U.fmt(cp.lambda, 1)} nm into ${U.esc(cp.fiberName)}: beam ${fmtLen(cp.wIn)} radius${cp.lens ? `, focused by f = ${U.fmt(cp.lens, 4)} mm to ${fmtLen(cp.w)}` : ''} on the fibre`;
+  if (cp.kind === 'single-mode') {
+    h += ` · fibre mode ${fmtLen(cp.wFiber)}${Number.isFinite(cp.V) ? ` (V = ${U.fmt(cp.V, 3)}${cp.V >= 2.405 ? ', few-mode at this λ' : ''})` : ''} · mode overlap ${pc(cp.modeOverlap)}`;
+    if (cp.tiltFactor < 0.999) h += ` · tilt ${pc(cp.tiltFactor)}`;
+    if (cp.offsetFactor < 0.999) h += ` · off-centre spot (beam ${U.fmt(U.deg(cp.angle), 3)}° off axis) ${pc(cp.offsetFactor)}`;
+    if (cp.bestFocal) h += `<br>Best coupling lens for this beam: f ≈ <b>${U.fmt(cp.bestFocal, 4)} mm</b>`;
+  } else h += ` · inside the core ${pc(cp.inCore)} · within the NA ${pc(cp.inNA)} (beam NA ${U.fmt(cp.NAbeam, 3)})`;
+  return h;
+}
+/* Fabry–Pérot: finesse and linewidth from R1, R2 and the FSR; mode from the mirror radii */
+function cavityHtml(p) {
+  const lam = p.lam0 || 1064, fsrNm = Math.max(1e-9, p.fsr || 1), Lmm = lam * lam / (2 * fsrNm) * 1e-6;
+  const c = RNBX.labcalc.cavity({ L: Lmm, R1: +p.Rc1 || 0, R2: +p.Rc2 || 0, r1: p.R1, r2: p.R2, lambda: lam });
+  let h = `Finesse <b>${U.fmt(c.finesse, 4)}</b> · linewidth ${U.fmt(fsrNm / c.finesse * 1000, 4)} pm (${fmtHz(c.linewidth)}) · peak transmission ${U.fmt(c.peakT * 100, 3)} %`;
+  h += `<br>FSR ${U.fmt(fsrNm, 4)} nm = ${fmtHz(c.fsr)} → mirror spacing ${fmtLen(Lmm)} (in air)`;
+  if (!c.stable) h += `<br><b>Unstable</b> resonator: g₁g₂ = ${U.fmt(c.g1g2, 4)} (needs 0 ≤ g₁g₂ ≤ 1)`;
+  else if (!c.mode) h += '<br>Plane mirrors: marginally stable, no confined Gaussian mode (set the radii of curvature).';
+  else h += `<br>g₁ = ${U.fmt(c.g1, 4)}, g₂ = ${U.fmt(c.g2, 4)} · mode waist <b>${fmtLen(c.mode.w0)}</b> at ${fmtLen(c.mode.z1)} from the input mirror · spots ${fmtLen(c.mode.w1)} / ${fmtLen(c.mode.w2)} · transverse modes every ${fmtHz(c.mode.transverse)}`;
+  return h;
+}
 function readout(obj) {
   const tr = RNBX.canvas.trace;
   if (!tr) return null;
@@ -354,8 +379,12 @@ function readout(obj) {
   if (obj.type === 'fiber') {
     const fl = tr.fiberLight[obj.id];
     if (!fl) return el('div', { class: 'readout', text: 'No light reaches the input coupler yet.' });
-    return el('div', { class: 'readout', html: 'Carries ' + Object.keys(fl).map(l => `<b>${U.fmt(Number(l), 1)} nm</b> (${fmtP(fl[l])})`).join(', ') });
+    let html = 'Carries ' + Object.keys(fl).map(l => `<b>${U.fmt(Number(l), 1)} nm</b> (${fmtP(fl[l])})`).join(', ');
+    const cp = tr.coupling && tr.coupling[obj.id];
+    if (cp) html += '<br>' + couplingHtml(cp);
+    return el('div', { class: 'readout', html });
   }
+  if (obj.type === 'cavity' && RNBX.labcalc) return el('div', { class: 'readout', html: cavityHtml(obj.props) });
   if (h && h.stack) {
     // a Studio structure: where the light went, per wavelength
     const ls = Object.keys(h.stack).map(Number).sort((a, b) => a - b), tot = { in: 0, R: 0, T: 0, A: 0, lost: 0 };
@@ -395,6 +424,10 @@ function readout(obj) {
         html += `<br>${ell}<b>Polarisation</b>: ${U.esc(RNBX.optics.describePol(st))} · Stokes (S₁, S₂, S₃)/S₀ = (${st.s.map(v => U.fmt(v, 3)).join(', ')}) · degree of polarisation ${U.fmt(st.dop * 100, 1)} %`;
       } }
     if (h.w) html += `<br>Gaussian beam radius here: <b>${h.w >= 1 ? U.fmt(h.w, 3) + ' mm' : U.fmt(h.w * 1000, 1) + ' µm'}</b>`;
+    if (h.pulses && RNBX.labcalc) Object.values(h.pulses).forEach(pu => {
+      const t = RNBX.labcalc.pulseWidth(pu.tau0, pu.gdd);
+      html += `<br><b>Pulse</b> (${U.fmt(pu.lambda, 1)} nm): GDD ${U.fmt(pu.gdd, 4)} fs² · width <b>${U.fmt(t, 4)} fs</b> FWHM (from ${U.fmt(pu.tau0, 4)} fs, transform-limited Gaussian)`;
+    });
     return el('div', { class: 'readout', html });
   }
   if (def.category === 'Detectors') return el('div', { class: 'readout', text: 'No light reaches this detector.' });
