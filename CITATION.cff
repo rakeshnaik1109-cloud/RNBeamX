@@ -10,16 +10,16 @@ authors:
   - family-names: Srivastava
     given-names: Sachin Kumar
     affiliation: "Department of Physics and Centre for Photonics and Quantum Communication Technology, IIT Roorkee"
-version: "1.4"
-date-released: "2026-12-21"
+version: "1.5"
+date-released: "2026-12-28"
 doi: "10.5281/zenodo.24093788"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.24093788"
     description: "Zenodo archive of RNBeamX v1.3"
   - type: url
-    value: "https://github.com/rakeshnaik1109-cloud/RNBeamX/releases/tag/v1.4"
-    description: "GitHub release v1.4"
+    value: "https://github.com/rakeshnaik1109-cloud/RNBeamX/releases/tag/v1.5"
+    description: "GitHub release v1.5"
 url: "https://rakeshnaik1109-cloud.github.io/RNBeamX/"
 repository-code: "https://github.com/rakeshnaik1109-cloud/RNBeamX"
 license-url: "https://github.com/rakeshnaik1109-cloud/RNBeamX/blob/main/LICENSE"
@@ -34,12 +34,18 @@ abstract: >-
   cross-sections built from stackable blocks are calculated with a
   transfer-matrix method or RCWA using measured optical constants. Figures
   are exported as SVG, PDF, PNG, TIFF, PowerPoint, TikZ, video or a glTF
-  3D scene for Blender. Version 1.4 adds lab tools computed from the traced
+  3D scene for Blender. Lab tools are computed from the traced
   setup: a beam path report, Monte Carlo tolerance analysis with part
   sensitivities, a parts list, laser-safety estimates (MPE, eyewear optical
   density, NOHD) and a two-mirror cavity designer; fibre coupling calculated
   from Gaussian mode overlap; and ultrafast pulse broadening by the
   group-delay dispersion of glass, chirped mirrors and pulse compressors.
+  Version 1.5 adds a two-dimensional Maxwell solver (FDTD) for waveguides,
+  resonators, gratings, photonic crystals and metal particles; field
+  propagation through lenses, apertures, masks and spatial light modulators;
+  photon pairs with two-photon interference and Bell tests; ultrafast pulses
+  as fields, with autocorrelation and FROG traces; and an optimiser that
+  adjusts the setup towards a chosen goal.
   All calculations run locally in the browser.
 keywords:
   - optics
@@ -51,5 +57,7 @@ keywords:
   - lens aberrations
   - thin-film optics
   - RCWA
+  - FDTD
+  - quantum optics
   - graphical abstract
   - microscopy
