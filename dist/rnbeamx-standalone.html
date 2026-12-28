@@ -364,13 +364,13 @@ body.learn-page { display: flex; flex-direction: column; height: 100vh; }
 .menus { display: flex; gap: 2px; }
 .menus > button { border: 0; background: none; height: 28px; padding: 0 9px; border-radius: 6px; font-weight: 600; color: var(--muted); }
 .menus > button:hover, .menus > button.open { background: var(--panel-2); color: var(--text); }
-.tools { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
+.tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .tools .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
 .top-right { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .family-link { text-decoration: none; color: var(--muted); font-weight: 600; }
 .family-link:hover { color: var(--accent); }
 a.icon-btn { text-decoration: none; }
-@media (max-width: 1250px) { .family-link { display: none; } }
+.topbar .bar-out { display: none !important; }
 
 /* ---------- side panels ---------- */
 .panel { background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
@@ -385,12 +385,12 @@ a.icon-btn { text-decoration: none; }
 .cat-head .chev { margin-left: auto; transition: transform .15s; color: var(--faint); }
 .cat.collapsed .chev { transform: rotate(-90deg); }
 .cat.collapsed .cat-items { display: none; }
-.cat-items { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 10px 12px; }
-.tile { display: grid; grid-template-rows: 44px auto; gap: 2px; align-items: center; justify-items: center; padding: 6px 4px 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); cursor: grab; user-select: none; text-align: center; }
+.cat-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; padding: 0 10px 12px; }
+.tile { display: grid; grid-template-rows: 44px auto; gap: 2px; align-items: center; justify-items: center; padding: 6px 2px 5px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); cursor: grab; user-select: none; text-align: center; }
 .tile:hover { border-color: var(--accent); background: var(--accent-soft); }
 .tile:active { cursor: grabbing; }
 .tile svg { width: 100%; height: 44px; overflow: visible; }
-.tile span { font-size: 10.5px; line-height: 1.2; color: var(--muted); font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tile span { max-width: 100%; text-align: center; overflow-wrap: anywhere; hyphens: manual; font-size: 10.5px; line-height: 1.2; color: var(--muted); font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .tile.active-tool { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft) inset; }
 .lib-empty { padding: 24px 16px; color: var(--faint); text-align: center; }
 
@@ -520,6 +520,15 @@ a.icon-btn { text-decoration: none; }
 .tpl:hover { border-color: var(--accent); box-shadow: var(--shadow); }
 .tpl .tp { aspect-ratio: 16 / 9; background: #fff; display: grid; place-items: center; border-bottom: 1px solid var(--line); overflow: hidden; }
 .tpl .tp svg { width: 100%; height: 100%; }
+/* welcome screen */
+.wel-tpl { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.modal-foot { flex-wrap: wrap; }
+a.btn { text-decoration: none; }
+a.btn:not(.primary):not(.ghost) { color: var(--text); }
+.wel-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 0 0 16px; padding: 0; list-style: none; counter-reset: w; }
+.wel-steps li { counter-increment: w; position: relative; padding: 10px 12px 10px 42px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); font-size: 12.5px; color: var(--muted); }
+.wel-steps li::before { content: counter(w); position: absolute; left: 11px; top: 11px; width: 21px; height: 21px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 11.5px; display: grid; place-items: center; }
+.wel-steps b { display: block; color: var(--text); font-size: 13px; }
 .tpl .tt { padding: 8px 10px 10px; }
 .tpl .tt b { display: block; font-size: 12.5px; }
 .tpl .tt small { color: var(--muted); font-size: 11.5px; }
@@ -566,9 +575,9 @@ a.icon-btn { text-decoration: none; }
 /* ---------- responsive ---------- */
 @media (max-width: 1100px) {
   #app { grid-template-columns: 216px minmax(0, 1fr) 270px; }
-  .tools { display: none; }
 }
 @media (max-width: 820px) {
+  .tools { display: none; }
   #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 50px minmax(0, 1fr) auto auto 26px; grid-template-areas: "top" "stage" "time" "right" "status"; }
   .panel.left { display: none; }
   .panel.right { max-height: 40vh; border-left: 0; border-top: 1px solid var(--line); }
@@ -623,6 +632,7 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 
 /* ---------- phones ---------- */
 .more-btn { display: none; }
+.more-btn.show { display: inline-flex; }
 @media (max-width: 820px) {
   .more-btn { display: inline-flex; }
   .top-right .family-link, #btnStudio, #btnAnimate, #btnTemplates, #btnHelp, #lnkHome { display: none; }
@@ -20773,7 +20783,7 @@ Pal.build = () => {
     items.forEach(e => {
       const tile = D.el('div', {
         class: 'tile' + (e.def.tool && S.ui.tool === e.def.tool ? ' active-tool' : ''), draggable: e.def.tool ? 'false' : 'true', title: e.name + (e.def.hint ? ' · ' + e.def.hint : ''), role: 'button', tabindex: '0',
-        html: D.thumb(e.type, e.props, mode) + `<span>${U.esc(e.name)}</span>`,
+        html: D.thumb(e.type, e.props, mode) + `<span>${softBreaks(U.esc(e.name))}</span>`,
       });
       const payload = JSON.stringify({ type: e.type, props: e.props, abbr: e.abbr, name: e.name });
       if (e.mineId) tile.title = e.name + ' · right-click to remove';
@@ -20794,6 +20804,10 @@ Pal.build = () => {
     root.append(box);
   });
 };
+
+/* words of 12 letters or more may break after these word parts (soft hyphens: invisible unless the tile is too narrow) */
+const PARTS = /(super|retro|photo|spectro|micro|nano|electro|trans|semi|fluores|inter|functio|carboxy|convolu|depen|strept|multi|centri)(?=[a-z]{4,})/gi;
+const softBreaks = s => s.replace(/[a-z]{12,}/gi, w => w.replace(PARTS, '$1\u00ad'));
 
 Pal.init = () => {
   D.$('#libSearch').addEventListener('input', U.debounce(Pal.build, 120));
@@ -21495,7 +21509,7 @@ function docPanel() {
   styleSel.onchange = () => { if (styleSel.value) RNBX.styles.apply(styleSel.value); };
   root.push(sec('Style presets', el('div', { class: 'field' }, styleSel),
     el('div', { class: 'row', style: { flexWrap: 'wrap', marginBottom: '12px' } },
-      el('button', { class: 'btn small', type: 'button', text: 'Save as house style…', onclick: () => { const nm = prompt('Name for this style (e.g. your group name):', 'Group style'); if (nm) { RNBX.styles.saveHouse(nm); RNBX.toast('Saved house style “' + nm + '”'); Ins.build(); } } }),
+      el('button', { class: 'btn small', type: 'button', style: { flex: '1 0 100%' }, text: 'Save as house style…', onclick: () => { const nm = prompt('Name for this style (e.g. your group name):', 'Group style'); if (nm) { RNBX.styles.saveHouse(nm); RNBX.toast('Saved house style “' + nm + '”'); Ins.build(); } } }),
       el('button', { class: 'btn small', type: 'button', text: 'Export', title: 'Download your house styles to share with your group', onclick: () => RNBX.styles.exportHouse() }),
       el('button', { class: 'btn small', type: 'button', text: 'Import', onclick: () => RNBX.project.pickFile('.json,application/json', f => RNBX.styles.importHouse(f)) }),
       RNBX.styles.house().length ? el('button', { class: 'btn small ghost danger', type: 'button', text: 'Remove…', onclick: ev => {
@@ -26960,6 +26974,46 @@ Dl.exporter = (initial = 'svg') => {
 };
 
 /* ---------- templates ---------- */
+/* a template as a card with its live picture; draw() on the picture fills it in */
+const tplCard = (t, close) => {
+  const pv = el('div', { class: 'tp' });
+  pv.draw = () => { const doc = RNBX.normalizeDocument(t.build()); pv.innerHTML = RNBX.render.build(doc).svg; pv.style.background = RNBX.isDarkPage(doc.page) ? '#0b1020' : '#fff'; pv.draw = null; };
+  const card = el('button', { class: 'tpl', type: 'button' }, pv, el('div', { class: 'tt' }, el('b', { text: t.name }), el('small', { text: t.desc })));
+  card.onclick = () => {
+    if (S.doc.objects.length && !confirm('Replace the current figure with this template? (You can undo with Ctrl+Z.)')) return;
+    RNBX.history.checkpoint();
+    RNBX.setDocument(RNBX.normalizeDocument(t.build()), true);
+    close();
+    RNBX.toast(t.name + ' loaded. Drag anything; the beams follow.');
+    U.track('template-' + t.id);
+  };
+  return card;
+};
+
+/* ---------- welcome screen (first visit; later under Help ▸ Welcome screen) ---------- */
+const FIRST = ['michelson', 'confocal', 'pumpprobe', 'doubleslit', 'spr', 'ga-shg'];
+Dl.welcome = () => {
+  U.store.set('rnbx_welcomed', true);
+  const T = RNBX.templates, then = fn => () => { m.close(); if (fn) fn(); };
+  const cards = FIRST.map(id => T.list.find(t => t.id === id)).filter(Boolean).map(t => tplCard(t, () => m.close()));
+  const step = (b, s) => el('li', {}, el('b', { text: b }), s);
+  const m = D.modal({
+    title: 'Welcome to RNBeamX', sub: 'Draw optical setups for papers, theses and talks. The beams trace themselves.', wide: true,
+    body: [
+      el('ol', { class: 'wel-steps' },
+        step('Add a laser', 'Click one in the library on the left (on a phone, the grid button).'),
+        step('Add optics', 'Click a mirror or lens: it lands on the beam at the right angle.'),
+        step('Export', 'Drag parts and change settings, then save as SVG, PDF or PNG.')),
+      el('h4', { class: 'tpl-head', text: 'Or start from an example' }), el('div', { class: 'tpl-grid wel-tpl' }, cards)],
+    foot: [
+      el('button', { class: 'btn', type: 'button', text: `All ${T.list.length} templates…`, onclick: then(() => Dl.templates()) }),
+      el('a', { class: 'btn', href: RNBX.learn.url(), target: '_blank', rel: 'noopener', text: 'Learn optics ↗' }),
+      el('button', { class: 'btn primary', type: 'button', text: S.doc.objects.length ? 'Back to my figure' : 'Start with an empty page', onclick: then() })],
+  });
+  setTimeout(() => cards.forEach(c => c.firstChild.draw && c.firstChild.draw()), 30);
+  return m;
+};
+
 Dl.templates = () => {
   const T = RNBX.templates, body = el('div', {});
   const search = el('input', { type: 'search', placeholder: 'Search templates (e.g. confocal, SPR, interferometer) · Enter opens the first', class: 'tpl-search' });
@@ -26970,17 +27024,7 @@ Dl.templates = () => {
   // cards are drawn as they scroll into view, so the dialog opens at once
   const io = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && e.target.draw) { e.target.draw(); io.unobserve(e.target); } }), { rootMargin: '200px' }) : null;
   T.list.forEach(t => {
-    const pv = el('div', { class: 'tp' });
-    pv.draw = () => { const doc = RNBX.normalizeDocument(t.build()); pv.innerHTML = RNBX.render.build(doc).svg; pv.style.background = RNBX.isDarkPage(doc.page) ? '#0b1020' : '#fff'; pv.draw = null; };
-    const card = el('button', { class: 'tpl', type: 'button' }, pv, el('div', { class: 'tt' }, el('b', { text: t.name }), el('small', { text: t.desc })));
-    card.onclick = () => {
-      if (S.doc.objects.length && !confirm('Replace the current figure with this template? (You can undo with Ctrl+Z.)')) return;
-      RNBX.history.checkpoint();
-      RNBX.setDocument(RNBX.normalizeDocument(t.build()), true);
-      m.close();
-      RNBX.toast(t.name + ' loaded. Drag anything; the beams follow.');
-      U.track('template-' + t.id);
-    };
+    const card = tplCard(t, () => m.close()), pv = card.firstChild;
     const g = T.groupOf(t.id);
     sections[g].grid.append(card);
     cards.push({ card, g, text: (t.name + ' ' + t.desc + ' ' + g + ' ' + t.id).toLowerCase() });
@@ -27679,7 +27723,7 @@ DR.init = () => {
   window.addEventListener('keydown', key, true);
   const tools = document.getElementById('topTools');
   if (tools) {
-    const b = RNBX.dom.iconBtn('wand', 'Draw by hand: pen, lines, curves, shapes and beams that ignore the physics (D)', () => DR.toggle(), { id: 'tDraw' });
+    const b = RNBX.dom.iconBtn('wand', 'Draw by hand: pen, lines, curves, shapes and beams that ignore the physics (D)', () => DR.toggle(), { id: 'tDraw', 'data-name': 'Draw by hand' });
     b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20c3-1 4-6 7-9s6-4 9-7"/><path d="m16 4 4 4"/></svg>';
     const fit = tools.querySelector('[title^="Fit page"]');
     tools.insertBefore(b, fit ? fit.previousSibling : null);
@@ -28311,10 +28355,6 @@ M.items = {
     '-',
     { label: 'Journal check', action: () => RNBX.dialogs.check() },
     { label: 'Caption helper', action: () => RNBX.dialogs.caption() },
-    '-',
-    { label: 'Guide ↗ (illustrated)', icon: 'book', action: () => window.open(RNBX.links.guide, '_blank', 'noopener') },
-    { label: 'Open RNSpectraX ↗ (spectra)', action: () => window.open(RNBX.links.spectrax, '_blank', 'noopener') },
-    { label: 'Rakesh Naik — website ↗', action: () => window.open(RNBX.links.home, '_blank', 'noopener') },
   ],
   Edit: () => [
     { label: 'Undo', icon: 'undo', key: mod + 'Z', disabled: !RNBX.history.undoStack.length, action: () => RNBX.history.undo() },
@@ -28378,7 +28418,16 @@ M.items = {
     { label: 'Animate (one-click presets)…', key: 'A', action: () => RNBX.animateUI.open() },
     { label: 'Animation timeline', key: 'T', action: () => RNBX.timeline.toggle() },
     { label: 'Command palette…', key: mod + 'K', action: () => RNBX.command.open() },
+  ],
+  Help: () => [
     { label: 'Help & shortcuts', icon: 'help', key: '?', action: () => RNBX.dialogs.help() },
+    { label: 'Welcome screen…', action: () => RNBX.dialogs.welcome() },
+    '-',
+    { label: 'Guide ↗ (illustrated)', icon: 'book', action: () => window.open(RNBX.links.guide, '_blank', 'noopener') },
+    { label: 'Learn optics ↗', icon: 'book', action: () => window.open(RNBX.learn.url(), '_blank', 'noopener') },
+    '-',
+    { label: 'RNSpectraX ↗ (spectra)', action: () => window.open(RNBX.links.spectrax, '_blank', 'noopener') },
+    { label: 'Rakesh Naik: website ↗', action: () => window.open(RNBX.links.home, '_blank', 'noopener') },
   ],
 };
 
@@ -28398,6 +28447,23 @@ M.syncTools = () => {
   if (st.mode === '3d') { D.$('#hudYaw').value = S.doc.view3d.yaw; D.$('#hudPitch').value = S.doc.view3d.pitch; }
   D.$('#btnTheme').innerHTML = D.icon(document.documentElement.getAttribute('data-theme') === 'dark' ? 'sun' : 'moon');
 };
+
+/* The top bar always fits. When the window is too narrow, items leave it in this order (least used first) and
+   appear in the "More" menu instead. Up to 820 px wide, the phone layout in css/layout.css takes over. */
+const LEAVE = ['#lnkSpectrax', '#lnkHome', '#lnkGuide', '#btnLearn', '#tGlow', '#tArrows', '#tPol', '.cmd-btn', '#versionPill', '#tDraw', '#tFit', '#tReset', '#tLabels', '#tSnap', '#tGrid', '#btnStudio', '#btnAnimate', '#btnHelp', '#tRedo', '#tUndo', '#btnTemplates'];
+const nameOf = b => (b.dataset.name || b.getAttribute('aria-label') || b.textContent).trim();
+M.fitBar = () => {
+  const bar = document.querySelector('.topbar'), more = D.$('#btnMore'); if (!bar || !more) return;
+  const all = LEAVE.map(q => bar.querySelector(q)).filter(Boolean), seps = [...bar.querySelectorAll('.tools .sep')];
+  all.concat(seps).forEach(b => b.classList.remove('bar-out')); more.classList.remove('show');
+  if (innerWidth <= 820) return;
+  // a separator stays only between two visible buttons
+  const tidy = () => { let last = null; [...bar.querySelectorAll('.tools > *')].forEach(b => { if (b.classList.contains('sep')) { b.classList.toggle('bar-out', !last || last.classList.contains('sep')); if (!b.classList.contains('bar-out')) last = b; } else if (!b.classList.contains('bar-out')) last = b; }); if (last && last.classList.contains('sep')) last.classList.add('bar-out'); };
+  const over = () => bar.scrollWidth > bar.clientWidth;
+  for (const b of all) { if (!over()) break; b.classList.add('bar-out'); if (b.id !== 'versionPill') more.classList.add('show'); tidy(); }
+};
+M.hiddenItems = () => LEAVE.slice().reverse().map(q => document.querySelector('.topbar ' + q)).filter(b => b && b.classList.contains('bar-out') && b.id !== 'versionPill')
+  .map(b => ({ label: (b.classList.contains('on') ? '✓ ' : '') + nameOf(b), disabled: b.disabled, action: () => b.click() }));
 
 M.init = () => {
   const nav = D.$('#menus');
@@ -28420,25 +28486,25 @@ M.init = () => {
     D.iconBtn('arrows', 'Beam direction arrows', () => toggleStyle('beamArrows', 'Arrows'), { id: 'tArrows' }),
     D.iconBtn('glow', 'Beam glow', () => toggleStyle('beamGlow', 'Glow'), { id: 'tGlow' }),
     el('span', { class: 'sep' }),
-    D.iconBtn('fit', 'Fit page (0)', () => RNBX.canvas.fit()),
-    el('button', { class: 'btn small ghost cmd-btn', type: 'button', text: mod + 'K', title: 'Command palette: run any command, add any component, open any template', onclick: () => RNBX.command.open() }),
+    D.iconBtn('fit', 'Fit page (0)', () => RNBX.canvas.fit(), { id: 'tFit' }),
+    el('button', { class: 'btn small ghost cmd-btn', type: 'button', text: mod + 'K', 'data-name': 'Command palette', title: 'Command palette: run any command, add any component, open any template', onclick: () => RNBX.command.open() }),
   );
   document.querySelectorAll('#styleSwitch button').forEach(b => b.onclick = () => M.setMode(b.dataset.mode));
   D.$('#btnExport').onclick = () => RNBX.dialogs.exporter();
   // narrow screens: everything that does not fit the top bar lives in one "More" menu
-  const more = el('button', { class: 'icon-btn more-btn', id: 'btnMore', type: 'button', title: 'More: menus, figure style, tools, help', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+  const more = el('button', { class: 'icon-btn more-btn', id: 'btnMore', type: 'button', title: 'More: everything that does not fit the top bar', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
     html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>' });
   const at = () => { const r = more.getBoundingClientRect(); return [Math.max(8, r.right - 260), r.bottom + 4]; };
   const sub = name => () => { const p = at(); D.menu(M.items[name](), p[0], p[1], more); };
   const click = id => () => { const b = D.$(id); if (b) b.click(); };
   M.moreItems = () => [
-    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'Lab…', action: sub('Lab') }, { label: 'View…', action: sub('View') }, '-',
+    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'Lab…', action: sub('Lab') }, { label: 'View…', action: sub('View') }, { label: 'Help…', action: sub('Help') }, '-',
     { title: 'Figure style' }, ...[['schematic', 'Schematic'], ['shaded', 'Shaded'], ['3d', '3D']].map(m => ({ label: (S.doc.style.mode === m[0] ? '● ' : '○ ') + m[1], action: () => M.setMode(m[0]) })), '-',
     { title: 'Tools' }, { label: 'Draw by hand', action: () => RNBX.draw && RNBX.draw.toggle(true) }, { label: 'Templates…', icon: 'grid', action: click('#btnTemplates') }, { label: 'Setup from text…', action: () => RNBX.setupText && RNBX.setupText.open() },
     { label: 'Animate…', icon: 'play', action: click('#btnAnimate') }, { label: 'Layer Studio…', action: click('#btnStudio') }, '-',
     { label: 'Light / dark workspace', icon: 'moon', action: click('#btnTheme') }, { label: 'Help and shortcuts', icon: 'help', action: click('#btnHelp') },
     { label: 'Guide', icon: 'book', action: () => window.open(D.$('#lnkGuide').href, '_blank', 'noopener') }, { label: 'Learn optics', icon: 'book', action: () => window.open(D.$('#btnLearn').href, '_blank', 'noopener') }];
-  more.onclick = () => { const p = at(); D.menu(M.moreItems(), p[0], p[1], more); };
+  more.onclick = () => { const p = at(); D.menu(innerWidth > 820 ? M.hiddenItems() : M.moreItems(), p[0], p[1], more); };
   D.$('#btnExport').before(more);
   // links to the companion app and the authors' site (addresses in js/config.js)
   D.$('#lnkSpectrax').href = RNBX.links.spectrax;
@@ -28453,6 +28519,8 @@ M.init = () => {
     U.store.set('rnbx_theme', dark ? 'dark' : 'light');
     M.syncTools();
   };
+  if ('ResizeObserver' in window) new ResizeObserver(() => M.fitBar()).observe(document.querySelector('.topbar')); else window.addEventListener('resize', M.fitBar);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(M.fitBar);
   const hudSet = (k, inp) => inp.addEventListener('input', () => { RNBX.history.checkpoint('hud' + k); S.doc.view3d[k] = +inp.value; RNBX.anim.touch([]); RNBX.changed(); RNBX.inspector.sync(); });
   hudSet('yaw', D.$('#hudYaw')); hudSet('pitch', D.$('#hudPitch'));
   RNBX.on('history', M.syncTools);
@@ -28768,6 +28836,7 @@ document.addEventListener('DOMContentLoaded', () => {
   RNBX.versions.init();
   if (RNBX.draw) RNBX.draw.init();
   if (RNBX.a11y) RNBX.a11y.init();
+  RNBX.menus.fitBar();
 
   RNBX.on('change', kind => { if (kind !== 'selection' && kind !== 'time') RNBX.project.autosave(); });
   RNBX.on('change', () => { document.title = (S.doc.meta.title && S.doc.meta.title !== 'Untitled setup' ? S.doc.meta.title + ' · ' : '') + 'RNBeamX'; });
@@ -28778,6 +28847,8 @@ document.addEventListener('DOMContentLoaded', () => {
     RNBX.setDocument(RNBX.templates.list.find(t => t.id === tpl).build());
   } else if (!RNBX.project.restore()) {
     RNBX.changed();
+    // a first visit with nothing to open: say hello once
+    if (!location.search && !/[#&]fig=/.test(location.hash) && !U.store.get('rnbx_welcomed', false) && !(U.store.get('rnbx_autosave_v1', null) || {}).idb) setTimeout(() => RNBX.dialogs.welcome(), 0);
   }
   // arriving from a Learn page: open its demo, or add the part (Ctrl+Z brings the previous figure back)
   const lid = params.get('learn'), add = params.get('add');

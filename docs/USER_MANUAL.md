@@ -1,18 +1,21 @@
 # RNBeamX User Manual
 
 > New here? The illustrated [Guide](https://rakeshnaik1109-cloud.github.io/RNBeamX/guide.html)
-> (also the **Guide** button in the top bar) walks through a first figure in five steps.
+> (also **Help ▸ Guide**) walks through a first figure in five steps.
 
 ## 1. The workspace
 
 | Area | What it does |
 |---|---|
-| **Top bar** | File / Edit / Arrange / View menus, figure style (Schematic · Shaded · 3D), undo · redo · **↺ reset**, view toggles, Guide, Templates (grouped by topic, searchable; Enter opens the first match), Export |
+| **Top bar** | File / Edit / Arrange / Lab / View / Help menus, figure style (Schematic · Shaded · 3D), undo · redo · **↺ reset**, view toggles, Guide, Templates (grouped by topic, searchable; Enter opens the first match), Export. In a narrow window, items that do not fit move into the **≡** menu beside Export |
 | **Library** (left) | Every component, grouped and searchable. Drag a tile onto the page, or click it |
 | **Canvas** (centre) | The page at its true printed size, in millimetres |
 | **Properties** (right) | With nothing selected: page, journal preset, style, beams, 3D camera. With a selection: that object |
 | **Layers** (right tab) | Stacking order, show/hide, lock; drag rows to reorder |
 | **Timeline** (bottom, **T**) | Keyframes, light flow, pulses, video export |
+
+A **welcome screen** opens on your first visit, with three steps and six examples to
+start from. Bring it back with *Help ▸ Welcome screen*.
 
 ## 2. Building a setup
 
@@ -220,7 +223,7 @@ ready example. The closed variant draws a dark probe body with the same optics.
 
 ## Learn optics
 
-The **Learn** button (top bar, after *Guide*) opens **Learn optics** in a new tab
+The **Learn** button (top bar, or *Help ▸ Learn optics*) opens **Learn optics** in a new tab
 (`learn.html`, like the guide; each page has its own address, e.g. `learn.html#pbs`,
 so it can be bookmarked or shared). It has a page for every optical part
 and for the basics: light and wavelength, Gaussian beams, polarisation,

@@ -231,7 +231,7 @@ DR.init = () => {
   window.addEventListener('keydown', key, true);
   const tools = document.getElementById('topTools');
   if (tools) {
-    const b = RNBX.dom.iconBtn('wand', 'Draw by hand: pen, lines, curves, shapes and beams that ignore the physics (D)', () => DR.toggle(), { id: 'tDraw' });
+    const b = RNBX.dom.iconBtn('wand', 'Draw by hand: pen, lines, curves, shapes and beams that ignore the physics (D)', () => DR.toggle(), { id: 'tDraw', 'data-name': 'Draw by hand' });
     b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20c3-1 4-6 7-9s6-4 9-7"/><path d="m16 4 4 4"/></svg>';
     const fit = tools.querySelector('[title^="Fit page"]');
     tools.insertBefore(b, fit ? fit.previousSibling : null);

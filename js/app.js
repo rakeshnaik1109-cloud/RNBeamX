@@ -33,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
   RNBX.versions.init();
   if (RNBX.draw) RNBX.draw.init();
   if (RNBX.a11y) RNBX.a11y.init();
+  RNBX.menus.fitBar();
 
   RNBX.on('change', kind => { if (kind !== 'selection' && kind !== 'time') RNBX.project.autosave(); });
   RNBX.on('change', () => { document.title = (S.doc.meta.title && S.doc.meta.title !== 'Untitled setup' ? S.doc.meta.title + ' · ' : '') + 'RNBeamX'; });
@@ -43,6 +44,8 @@ document.addEventListener('DOMContentLoaded', () => {
     RNBX.setDocument(RNBX.templates.list.find(t => t.id === tpl).build());
   } else if (!RNBX.project.restore()) {
     RNBX.changed();
+    // a first visit with nothing to open: say hello once
+    if (!location.search && !/[#&]fig=/.test(location.hash) && !U.store.get('rnbx_welcomed', false) && !(U.store.get('rnbx_autosave_v1', null) || {}).idb) setTimeout(() => RNBX.dialogs.welcome(), 0);
   }
   // arriving from a Learn page: open its demo, or add the part (Ctrl+Z brings the previous figure back)
   const lid = params.get('learn'), add = params.get('add');

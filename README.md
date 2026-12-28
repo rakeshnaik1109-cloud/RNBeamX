@@ -140,7 +140,7 @@ dist/                   single-file build (python3 build-standalone.py)
 
 ## Tests
 
-`npm test` runs about 810 checks: the physics (thin films, SPR and gratings against
+`npm test` runs about 830 checks: the physics (thin films, SPR and gratings against
 closed forms, published values and limiting cases) and the app itself in headless
 Chromium (every part and template, exports, share links, touch devices). GitHub runs
 them on every push. See [tests/README.md](tests/README.md).

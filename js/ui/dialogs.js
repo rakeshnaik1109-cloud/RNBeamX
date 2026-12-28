@@ -132,6 +132,46 @@ Dl.exporter = (initial = 'svg') => {
 };
 
 /* ---------- templates ---------- */
+/* a template as a card with its live picture; draw() on the picture fills it in */
+const tplCard = (t, close) => {
+  const pv = el('div', { class: 'tp' });
+  pv.draw = () => { const doc = RNBX.normalizeDocument(t.build()); pv.innerHTML = RNBX.render.build(doc).svg; pv.style.background = RNBX.isDarkPage(doc.page) ? '#0b1020' : '#fff'; pv.draw = null; };
+  const card = el('button', { class: 'tpl', type: 'button' }, pv, el('div', { class: 'tt' }, el('b', { text: t.name }), el('small', { text: t.desc })));
+  card.onclick = () => {
+    if (S.doc.objects.length && !confirm('Replace the current figure with this template? (You can undo with Ctrl+Z.)')) return;
+    RNBX.history.checkpoint();
+    RNBX.setDocument(RNBX.normalizeDocument(t.build()), true);
+    close();
+    RNBX.toast(t.name + ' loaded. Drag anything; the beams follow.');
+    U.track('template-' + t.id);
+  };
+  return card;
+};
+
+/* ---------- welcome screen (first visit; later under Help ▸ Welcome screen) ---------- */
+const FIRST = ['michelson', 'confocal', 'pumpprobe', 'doubleslit', 'spr', 'ga-shg'];
+Dl.welcome = () => {
+  U.store.set('rnbx_welcomed', true);
+  const T = RNBX.templates, then = fn => () => { m.close(); if (fn) fn(); };
+  const cards = FIRST.map(id => T.list.find(t => t.id === id)).filter(Boolean).map(t => tplCard(t, () => m.close()));
+  const step = (b, s) => el('li', {}, el('b', { text: b }), s);
+  const m = D.modal({
+    title: 'Welcome to RNBeamX', sub: 'Draw optical setups for papers, theses and talks. The beams trace themselves.', wide: true,
+    body: [
+      el('ol', { class: 'wel-steps' },
+        step('Add a laser', 'Click one in the library on the left (on a phone, the grid button).'),
+        step('Add optics', 'Click a mirror or lens: it lands on the beam at the right angle.'),
+        step('Export', 'Drag parts and change settings, then save as SVG, PDF or PNG.')),
+      el('h4', { class: 'tpl-head', text: 'Or start from an example' }), el('div', { class: 'tpl-grid wel-tpl' }, cards)],
+    foot: [
+      el('button', { class: 'btn', type: 'button', text: `All ${T.list.length} templates…`, onclick: then(() => Dl.templates()) }),
+      el('a', { class: 'btn', href: RNBX.learn.url(), target: '_blank', rel: 'noopener', text: 'Learn optics ↗' }),
+      el('button', { class: 'btn primary', type: 'button', text: S.doc.objects.length ? 'Back to my figure' : 'Start with an empty page', onclick: then() })],
+  });
+  setTimeout(() => cards.forEach(c => c.firstChild.draw && c.firstChild.draw()), 30);
+  return m;
+};
+
 Dl.templates = () => {
   const T = RNBX.templates, body = el('div', {});
   const search = el('input', { type: 'search', placeholder: 'Search templates (e.g. confocal, SPR, interferometer) · Enter opens the first', class: 'tpl-search' });
@@ -142,17 +182,7 @@ Dl.templates = () => {
   // cards are drawn as they scroll into view, so the dialog opens at once
   const io = 'IntersectionObserver' in window ? new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && e.target.draw) { e.target.draw(); io.unobserve(e.target); } }), { rootMargin: '200px' }) : null;
   T.list.forEach(t => {
-    const pv = el('div', { class: 'tp' });
-    pv.draw = () => { const doc = RNBX.normalizeDocument(t.build()); pv.innerHTML = RNBX.render.build(doc).svg; pv.style.background = RNBX.isDarkPage(doc.page) ? '#0b1020' : '#fff'; pv.draw = null; };
-    const card = el('button', { class: 'tpl', type: 'button' }, pv, el('div', { class: 'tt' }, el('b', { text: t.name }), el('small', { text: t.desc })));
-    card.onclick = () => {
-      if (S.doc.objects.length && !confirm('Replace the current figure with this template? (You can undo with Ctrl+Z.)')) return;
-      RNBX.history.checkpoint();
-      RNBX.setDocument(RNBX.normalizeDocument(t.build()), true);
-      m.close();
-      RNBX.toast(t.name + ' loaded. Drag anything; the beams follow.');
-      U.track('template-' + t.id);
-    };
+    const card = tplCard(t, () => m.close()), pv = card.firstChild;
     const g = T.groupOf(t.id);
     sections[g].grid.append(card);
     cards.push({ card, g, text: (t.name + ' ' + t.desc + ' ' + g + ' ' + t.id).toLowerCase() });

@@ -24,6 +24,7 @@ an error if any fails. Screenshots and exported files land in `tests/output/`
 | `app/optimise` | Optimiser against closed forms: Gaussian waist behind a lens, Malus attenuator and extinction, mode-matched coupling lens and tilt tolerance, a two-mirror walk, λ/4 between fringes, ray-bundle focus against a scan; every template; the dialog |
 | `physics/waveoptics` | Field propagation against closed forms: Gaussian beams, slit, double slit, Airy disc, Strehl ratios, Fresnel numbers, Poisson spot, knife edge, 4f relay, phase gratings (Bessel functions), axicon, zone plate, two-beam fringes, second harmonic |
 | `app/waveoptics` | The traced path as wave-optics steps: fringe spacing, clipping by irises and lens rims, real lenses, off-centre masks and mirrors, SLM vortex, Michelson, live camera image, the Lab tab, every template and mask |
+| `app/topbar` | The top bar at 17 widths, the More menu, text that fits its button, the welcome screen, the diffraction page of learn.html |
 | `app/smoke` | The app loads; every library part creates, renders in all styles and has a thumbnail; every template builds, traces and renders; a setup can be built by clicking tiles |
 | `app/planning` | Gantt chart, PERT / CPM network and task cards draw in every style; critical-path times and slack on a textbook network; loops detected; task-list parsing; cards work with connectors; planning templates build |
 | `app/optics` | Beam tracing: Brewster window, Gaussian focus, Michelson phase, Fabry–Pérot, periscope, live fringes, microring, the SPR dip in the traced beam |

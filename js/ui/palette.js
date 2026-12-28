@@ -31,7 +31,7 @@ Pal.build = () => {
     items.forEach(e => {
       const tile = D.el('div', {
         class: 'tile' + (e.def.tool && S.ui.tool === e.def.tool ? ' active-tool' : ''), draggable: e.def.tool ? 'false' : 'true', title: e.name + (e.def.hint ? ' · ' + e.def.hint : ''), role: 'button', tabindex: '0',
-        html: D.thumb(e.type, e.props, mode) + `<span>${U.esc(e.name)}</span>`,
+        html: D.thumb(e.type, e.props, mode) + `<span>${softBreaks(U.esc(e.name))}</span>`,
       });
       const payload = JSON.stringify({ type: e.type, props: e.props, abbr: e.abbr, name: e.name });
       if (e.mineId) tile.title = e.name + ' · right-click to remove';
@@ -52,6 +52,10 @@ Pal.build = () => {
     root.append(box);
   });
 };
+
+/* words of 12 letters or more may break after these word parts (soft hyphens: invisible unless the tile is too narrow) */
+const PARTS = /(super|retro|photo|spectro|micro|nano|electro|trans|semi|fluores|inter|functio|carboxy|convolu|depen|strept|multi|centri)(?=[a-z]{4,})/gi;
+const softBreaks = s => s.replace(/[a-z]{12,}/gi, w => w.replace(PARTS, '$1\u00ad'));
 
 Pal.init = () => {
   D.$('#libSearch').addEventListener('input', U.debounce(Pal.build, 120));

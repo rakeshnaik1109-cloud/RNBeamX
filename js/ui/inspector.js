@@ -687,7 +687,7 @@ function docPanel() {
   styleSel.onchange = () => { if (styleSel.value) RNBX.styles.apply(styleSel.value); };
   root.push(sec('Style presets', el('div', { class: 'field' }, styleSel),
     el('div', { class: 'row', style: { flexWrap: 'wrap', marginBottom: '12px' } },
-      el('button', { class: 'btn small', type: 'button', text: 'Save as house style…', onclick: () => { const nm = prompt('Name for this style (e.g. your group name):', 'Group style'); if (nm) { RNBX.styles.saveHouse(nm); RNBX.toast('Saved house style “' + nm + '”'); Ins.build(); } } }),
+      el('button', { class: 'btn small', type: 'button', style: { flex: '1 0 100%' }, text: 'Save as house style…', onclick: () => { const nm = prompt('Name for this style (e.g. your group name):', 'Group style'); if (nm) { RNBX.styles.saveHouse(nm); RNBX.toast('Saved house style “' + nm + '”'); Ins.build(); } } }),
       el('button', { class: 'btn small', type: 'button', text: 'Export', title: 'Download your house styles to share with your group', onclick: () => RNBX.styles.exportHouse() }),
       el('button', { class: 'btn small', type: 'button', text: 'Import', onclick: () => RNBX.project.pickFile('.json,application/json', f => RNBX.styles.importHouse(f)) }),
       RNBX.styles.house().length ? el('button', { class: 'btn small ghost danger', type: 'button', text: 'Remove…', onclick: ev => {

@@ -64,10 +64,6 @@ M.items = {
     '-',
     { label: 'Journal check', action: () => RNBX.dialogs.check() },
     { label: 'Caption helper', action: () => RNBX.dialogs.caption() },
-    '-',
-    { label: 'Guide ↗ (illustrated)', icon: 'book', action: () => window.open(RNBX.links.guide, '_blank', 'noopener') },
-    { label: 'Open RNSpectraX ↗ (spectra)', action: () => window.open(RNBX.links.spectrax, '_blank', 'noopener') },
-    { label: 'Rakesh Naik — website ↗', action: () => window.open(RNBX.links.home, '_blank', 'noopener') },
   ],
   Edit: () => [
     { label: 'Undo', icon: 'undo', key: mod + 'Z', disabled: !RNBX.history.undoStack.length, action: () => RNBX.history.undo() },
@@ -131,7 +127,16 @@ M.items = {
     { label: 'Animate (one-click presets)…', key: 'A', action: () => RNBX.animateUI.open() },
     { label: 'Animation timeline', key: 'T', action: () => RNBX.timeline.toggle() },
     { label: 'Command palette…', key: mod + 'K', action: () => RNBX.command.open() },
+  ],
+  Help: () => [
     { label: 'Help & shortcuts', icon: 'help', key: '?', action: () => RNBX.dialogs.help() },
+    { label: 'Welcome screen…', action: () => RNBX.dialogs.welcome() },
+    '-',
+    { label: 'Guide ↗ (illustrated)', icon: 'book', action: () => window.open(RNBX.links.guide, '_blank', 'noopener') },
+    { label: 'Learn optics ↗', icon: 'book', action: () => window.open(RNBX.learn.url(), '_blank', 'noopener') },
+    '-',
+    { label: 'RNSpectraX ↗ (spectra)', action: () => window.open(RNBX.links.spectrax, '_blank', 'noopener') },
+    { label: 'Rakesh Naik: website ↗', action: () => window.open(RNBX.links.home, '_blank', 'noopener') },
   ],
 };
 
@@ -151,6 +156,23 @@ M.syncTools = () => {
   if (st.mode === '3d') { D.$('#hudYaw').value = S.doc.view3d.yaw; D.$('#hudPitch').value = S.doc.view3d.pitch; }
   D.$('#btnTheme').innerHTML = D.icon(document.documentElement.getAttribute('data-theme') === 'dark' ? 'sun' : 'moon');
 };
+
+/* The top bar always fits. When the window is too narrow, items leave it in this order (least used first) and
+   appear in the "More" menu instead. Up to 820 px wide, the phone layout in css/layout.css takes over. */
+const LEAVE = ['#lnkSpectrax', '#lnkHome', '#lnkGuide', '#btnLearn', '#tGlow', '#tArrows', '#tPol', '.cmd-btn', '#versionPill', '#tDraw', '#tFit', '#tReset', '#tLabels', '#tSnap', '#tGrid', '#btnStudio', '#btnAnimate', '#btnHelp', '#tRedo', '#tUndo', '#btnTemplates'];
+const nameOf = b => (b.dataset.name || b.getAttribute('aria-label') || b.textContent).trim();
+M.fitBar = () => {
+  const bar = document.querySelector('.topbar'), more = D.$('#btnMore'); if (!bar || !more) return;
+  const all = LEAVE.map(q => bar.querySelector(q)).filter(Boolean), seps = [...bar.querySelectorAll('.tools .sep')];
+  all.concat(seps).forEach(b => b.classList.remove('bar-out')); more.classList.remove('show');
+  if (innerWidth <= 820) return;
+  // a separator stays only between two visible buttons
+  const tidy = () => { let last = null; [...bar.querySelectorAll('.tools > *')].forEach(b => { if (b.classList.contains('sep')) { b.classList.toggle('bar-out', !last || last.classList.contains('sep')); if (!b.classList.contains('bar-out')) last = b; } else if (!b.classList.contains('bar-out')) last = b; }); if (last && last.classList.contains('sep')) last.classList.add('bar-out'); };
+  const over = () => bar.scrollWidth > bar.clientWidth;
+  for (const b of all) { if (!over()) break; b.classList.add('bar-out'); if (b.id !== 'versionPill') more.classList.add('show'); tidy(); }
+};
+M.hiddenItems = () => LEAVE.slice().reverse().map(q => document.querySelector('.topbar ' + q)).filter(b => b && b.classList.contains('bar-out') && b.id !== 'versionPill')
+  .map(b => ({ label: (b.classList.contains('on') ? '✓ ' : '') + nameOf(b), disabled: b.disabled, action: () => b.click() }));
 
 M.init = () => {
   const nav = D.$('#menus');
@@ -173,25 +195,25 @@ M.init = () => {
     D.iconBtn('arrows', 'Beam direction arrows', () => toggleStyle('beamArrows', 'Arrows'), { id: 'tArrows' }),
     D.iconBtn('glow', 'Beam glow', () => toggleStyle('beamGlow', 'Glow'), { id: 'tGlow' }),
     el('span', { class: 'sep' }),
-    D.iconBtn('fit', 'Fit page (0)', () => RNBX.canvas.fit()),
-    el('button', { class: 'btn small ghost cmd-btn', type: 'button', text: mod + 'K', title: 'Command palette: run any command, add any component, open any template', onclick: () => RNBX.command.open() }),
+    D.iconBtn('fit', 'Fit page (0)', () => RNBX.canvas.fit(), { id: 'tFit' }),
+    el('button', { class: 'btn small ghost cmd-btn', type: 'button', text: mod + 'K', 'data-name': 'Command palette', title: 'Command palette: run any command, add any component, open any template', onclick: () => RNBX.command.open() }),
   );
   document.querySelectorAll('#styleSwitch button').forEach(b => b.onclick = () => M.setMode(b.dataset.mode));
   D.$('#btnExport').onclick = () => RNBX.dialogs.exporter();
   // narrow screens: everything that does not fit the top bar lives in one "More" menu
-  const more = el('button', { class: 'icon-btn more-btn', id: 'btnMore', type: 'button', title: 'More: menus, figure style, tools, help', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+  const more = el('button', { class: 'icon-btn more-btn', id: 'btnMore', type: 'button', title: 'More: everything that does not fit the top bar', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false',
     html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>' });
   const at = () => { const r = more.getBoundingClientRect(); return [Math.max(8, r.right - 260), r.bottom + 4]; };
   const sub = name => () => { const p = at(); D.menu(M.items[name](), p[0], p[1], more); };
   const click = id => () => { const b = D.$(id); if (b) b.click(); };
   M.moreItems = () => [
-    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'Lab…', action: sub('Lab') }, { label: 'View…', action: sub('View') }, '-',
+    { title: 'Menus' }, { label: 'File…', icon: 'file', action: sub('File') }, { label: 'Edit…', action: sub('Edit') }, { label: 'Arrange…', action: sub('Arrange') }, { label: 'Lab…', action: sub('Lab') }, { label: 'View…', action: sub('View') }, { label: 'Help…', action: sub('Help') }, '-',
     { title: 'Figure style' }, ...[['schematic', 'Schematic'], ['shaded', 'Shaded'], ['3d', '3D']].map(m => ({ label: (S.doc.style.mode === m[0] ? '● ' : '○ ') + m[1], action: () => M.setMode(m[0]) })), '-',
     { title: 'Tools' }, { label: 'Draw by hand', action: () => RNBX.draw && RNBX.draw.toggle(true) }, { label: 'Templates…', icon: 'grid', action: click('#btnTemplates') }, { label: 'Setup from text…', action: () => RNBX.setupText && RNBX.setupText.open() },
     { label: 'Animate…', icon: 'play', action: click('#btnAnimate') }, { label: 'Layer Studio…', action: click('#btnStudio') }, '-',
     { label: 'Light / dark workspace', icon: 'moon', action: click('#btnTheme') }, { label: 'Help and shortcuts', icon: 'help', action: click('#btnHelp') },
     { label: 'Guide', icon: 'book', action: () => window.open(D.$('#lnkGuide').href, '_blank', 'noopener') }, { label: 'Learn optics', icon: 'book', action: () => window.open(D.$('#btnLearn').href, '_blank', 'noopener') }];
-  more.onclick = () => { const p = at(); D.menu(M.moreItems(), p[0], p[1], more); };
+  more.onclick = () => { const p = at(); D.menu(innerWidth > 820 ? M.hiddenItems() : M.moreItems(), p[0], p[1], more); };
   D.$('#btnExport').before(more);
   // links to the companion app and the authors' site (addresses in js/config.js)
   D.$('#lnkSpectrax').href = RNBX.links.spectrax;
@@ -206,6 +228,8 @@ M.init = () => {
     U.store.set('rnbx_theme', dark ? 'dark' : 'light');
     M.syncTools();
   };
+  if ('ResizeObserver' in window) new ResizeObserver(() => M.fitBar()).observe(document.querySelector('.topbar')); else window.addEventListener('resize', M.fitBar);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(M.fitBar);
   const hudSet = (k, inp) => inp.addEventListener('input', () => { RNBX.history.checkpoint('hud' + k); S.doc.view3d[k] = +inp.value; RNBX.anim.touch([]); RNBX.changed(); RNBX.inspector.sync(); });
   hudSet('yaw', D.$('#hudYaw')); hudSet('pitch', D.$('#hudPitch'));
   RNBX.on('history', M.syncTools);

@@ -37,6 +37,7 @@ const openApp = async (browser, base, opts = {}) => {
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
   await page.route(/goatcounter|gc\.zgo\.at/, r => r.abort());
+  if (!opts.welcome) await page.addInitScript(() => { try { localStorage.setItem('rnbx_welcomed', 'true'); } catch (e) { /* none */ } });      // suites start past the welcome screen
   await page.goto(base + '/index.html' + (opts.hash || ''));
   if (!opts.keepStorage) { await page.evaluate(() => localStorage.clear()); await page.reload(); }
   await page.waitForFunction(() => window.RNBX && RNBX.templates && RNBX.state);
