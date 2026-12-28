@@ -397,6 +397,8 @@ function readout(obj) {
     if (ok.length > 2 || ok.some(k => !/^[RT]0$/.test(k))) html += 'Diffraction orders: ' + ok.sort().map(k => `${k[0] === 'R' ? 'reflected' : 'transmitted'} m = ${k.slice(1)} ${pc(ord[k], tot.in)}`).join(' · ');
     return el('div', { class: 'readout', html });
   }
+  { const D = tr.doubling && tr.doubling[obj.id], sg = v => String(+v.toPrecision(3));
+    if (D) return el('div', { class: 'readout', html: `Doubles <b>${sg(D.eff * 100)} %</b> of the light${D.peak ? ` · peak power ${sg(D.peak / 1000)} kW` : ''}<br>Focusing L/b = ${sg(D.xi)}, factor h = ${sg(D.h)} (best 1.068 at 2.84)${D.walk != null ? `<br>Group-delay mismatch keeps ${sg(D.walk * 100)} %` : ''}` }); }
   if (h && h.pending && !h.stack) return el('div', { class: 'readout', text: 'Calculating the RCWA response of this 2D pattern in the background…' });
   if ((def.stack || def.grating) && def.optics && obj.props.traced !== false && !h) return el('div', { class: 'readout', text: 'No beam reaches this structure yet. Light that does is split into reflected, transmitted and absorbed parts, listed here per wavelength.' });
   if (h) {
@@ -424,10 +426,11 @@ function readout(obj) {
         html += `<br>${ell}<b>Polarisation</b>: ${U.esc(RNBX.optics.describePol(st))} · Stokes (S₁, S₂, S₃)/S₀ = (${st.s.map(v => U.fmt(v, 3)).join(', ')}) · degree of polarisation ${U.fmt(st.dop * 100, 1)} %`;
       } }
     if (h.w) html += `<br>Gaussian beam radius here: <b>${h.w >= 1 ? U.fmt(h.w, 3) + ' mm' : U.fmt(h.w * 1000, 1) + ' µm'}</b>`;
-    if (h.pulses && RNBX.labcalc) Object.values(h.pulses).forEach(pu => {
-      const t = RNBX.labcalc.pulseWidth(pu.tau0, pu.gdd);
-      html += `<br><b>Pulse</b> (${U.fmt(pu.lambda, 1)} nm): GDD ${U.fmt(pu.gdd, 4)} fs² · width <b>${U.fmt(t, 4)} fs</b> FWHM (from ${U.fmt(pu.tau0, 4)} fs, transform-limited Gaussian)`;
-    });
+    { const UF = RNBX.ultrafast, l = UF ? UF.arrivals(tr, obj.id) : [], sg = v => String(+v.toPrecision(3)), T = UF && UF.fmtT;
+      l.slice(0, 4).forEach((a, i) => { const r = UF.analyse(a), g = UF.total(a).gdd;
+        html += `<br><b>Pulse</b>${l.length > 1 ? ' ' + (i + 1) : ''} (${U.fmt(a.lambda, 1)} nm): <b>${T(r.fwhm)}</b> FWHM${r.limit ? ` (its spectrum allows ${T(r.limit)})` : ''} · GDD ${U.fmt(g, 4)} fs² · ${sg(r.energy)} nJ · peak power ${sg(r.peak / 1000)} kW${i ? ` · arrives ${T(a.t - l[0].t)} after pulse 1` : ''}`; });
+      if (l.length > 1 && h.interf && Math.abs(l[0].lambda - l[1].lambda) < 1e-6) { const c = UF.contrast(l[0], l[1], l[1].t - l[0].t); if (c != null && c < 0.95) html += `<br><span class="muted">The two pulses keep ${U.fmt(c * 100, 1)} % of the fringe contrast at this delay. The interference numbers here are for a continuous beam.</span>`; }
+      if (l.length) html += '<br><span class="muted">More in Lab ▸ Ultrafast pulses.</span>'; }
     return el('div', { class: 'readout', html });
   }
   if (def.category === 'Detectors') return el('div', { class: 'readout', text: 'No light reaches this detector.' });

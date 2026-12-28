@@ -7,6 +7,8 @@
      reach a goal (the search itself is engine/optimise.js).
    - Wave optics: the light pattern at a detector, its cuts, phase and
      the map along the beam (the calculation is engine/waveoptics.js).
+   - Ultrafast: pulse, spectrum, correlations and FROG at any part, the
+     dispersion by part, time zero (the calculation is engine/ultrafast.js).
    - Quantum: singles and coincidences of photon pairs, scans, Bell test
      (the calculation is engine/quantum.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
@@ -176,7 +178,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['quant', 'Quantum'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['pulse', 'Ultrafast'], ['quant', 'Quantum'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -366,6 +368,72 @@ pane.wave = box => {
   run();
   return [put, live, csv];
 };
+/* ultrafast pulses: what arrives at a part, where its length comes from, what a pulse measurement would show, two pulses in time */
+pane.pulse = box => {
+  const UF = RNBX.ultrafast, T = UF.fmtT, sig = v => String(+(+v).toPrecision(3)), si = (v, u) => { const k = v >= 1e9 ? [1e9, 'G'] : v >= 1e6 ? [1e6, 'M'] : v >= 1e3 ? [1e3, 'k'] : [1, '']; return `${sig(v / k[0])} ${k[1]}${u}`; }, field = (t, c) => el('div', { class: 'field' }, el('label', {}, t), c);
+  const doc0 = S.doc, tr0 = RNBX.trace(doc0), places = UF.places(doc0, tr0);
+  if (!places.length) { box.append(note(doc0.objects.some(o => o.type === 'laser' && o.props.pulsed) ? 'No pulse reaches a part yet. Point the pulsed laser at something, and check that its pulse duration is not 0.' : 'Add a pulsed laser (library: Sources ▸ Pulsed / ultrafast laser) and give it a pulse duration. Templates to start from: Autocorrelator, Dispersion compensation, Pump–probe.')); return; }
+  const isEnd = o => ['pulsemeter', 'sample'].includes(o.type), n2 = o => UF.arrivals(tr0, o.id).length > 1;
+  const sel = el('select', { 'aria-label': 'Look at the pulse at' }, places.map(o => el('option', { value: o.id, text: nameOf(o) }))), start = places.find(o => S.selection.includes(o.id)) || places.find(o => ['crystal', 'sample'].includes(o.type) && n2(o)) || places.slice().reverse().find(isEnd) || places.slice().reverse().find(o => (lib.get(o.type) || {}).category === 'Detectors' && o.type !== 'beamdump') || places[places.length - 1]; sel.value = start.id;
+  const pul = el('select', { 'aria-label': 'Pulse' }), meas = el('select', { 'aria-label': 'Measurement' }, [['ac', 'Autocorrelation (intensity)'], ['iac', 'Interferometric autocorrelation'], ['frog', 'FROG trace (second harmonic)']].map(([v, t]) => el('option', { value: v, text: t })));
+  const out = el('div', { 'aria-live': 'polite' }), mOut = el('div'), two = el('div', { 'aria-live': 'polite' }); let arr = [], a = null, r = null, m = null;
+  const cur = () => arr.find(q => q.key === pul.value) || arr[0], line = (x, y, c, u, l) => el('div', { html: chart(x, [{ v: y, c }], u, l) }), tax = x => (Math.max(...x.map(Math.abs)) > 5000 ? [x.map(v => v / 1000), 'ps'] : [x, 'fs']);
+  const measure = () => {
+    mOut.innerHTML = ''; m = null; if (!r || r.over) return;
+    if (meas.value === 'frog') {
+      const f = UF.frog(a, 128); if (!f) { mOut.append(note('This pulse is stretched too far for a FROG trace.')); return; } const url = canvasUrl(128, 128, im => RNBX.sensor.paint(im, 128, 128, i => f.I[i], 'viridis', '#ffffff'));
+      mOut.append(el('div', { class: 'lt-pair' }, el('figure', {}, el('img', { src: url, class: 'lt-wave', alt: 'FROG trace: delay across, wavelength of the doubled light upwards' }), el('figcaption', { text: `Delay −${T(f.T)} to +${T(f.T)} across; ${U.fmt(f.lam[0], 1)} nm (top) to ${U.fmt(f.lam[1], 1)} nm (bottom)` })))); m = { url }; return;
+    }
+    if (meas.value === 'iac') {
+      const q = UF.interferometric(a), [x, u] = tax(q.x); mOut.append(el('div', { html: chart(x, q.y ? [{ v: q.y, c: '#d1242f' }] : [{ v: q.up, c: '#d1242f' }, { v: q.lo, c: '#5b8def' }], u, `Delay (${u})`) }), note(q.y ? 'Peak 8, background 1. Fringes that fade before the pulse ends are the sign of a chirp.' : 'Too many fringes to draw: these are the upper and lower envelopes. Peak 8, background 1.')); m = { x: q.x, ys: q.y ? [['Signal', q.y]] : [['Upper envelope', q.up], ['Lower envelope', q.lo]], xl: 'Delay (fs)', yl: 'Signal (background = 1)', name: 'Interferometric autocorrelation' }; return;
+    }
+    const q = UF.autocorr(a), [x, u] = tax(q.x); mOut.append(line(x, q.y, '#d1242f', u, `Delay (${u})`), note(`Width ${T(q.fwhm)}. Divided by 1.414 (assuming a Gaussian) that reads ${T(q.fwhm / Math.SQRT2)}, by 1.543 (sech²) ${T(q.fwhm / 1.543)}; the pulse is ${T(r.fwhm)}.`)); m = { x: q.x, ys: [['Autocorrelation', q.y]], xl: 'Delay (fs)', yl: 'Signal', name: 'Autocorrelation' };
+  };
+  const pair = () => {
+    two.innerHTML = ''; if (arr.length < 2) return;
+    const nm = (q, i) => `Pulse ${i + 1}, ${U.fmt(q.lambda, 1)} nm`, one = el('select', { 'aria-label': 'First pulse' }, arr.map((q, i) => el('option', { value: q.key, text: nm(q, i) }))), other = one.cloneNode(true); other.setAttribute('aria-label', 'Second pulse'); one.value = arr[0].key; other.value = arr[1].key;
+    const parts = UF.delayParts(S.doc), mv = el('select', { 'aria-label': 'Part that sets the delay' }, parts.map(o => el('option', { value: o.id, text: nameOf(o) }))), res = el('div'), msg = el('div'); { const rr = parts.find(o => o.type === 'retro' && arr.some(q => q.key.includes(o.id)) && !arr.every(q => q.key.includes(o.id))) || parts.find(o => o.type === 'retro') || parts.find(o => S.doc.objects.some(s => s.type === 'stage' && Math.hypot(s.x - o.x, s.y - o.y) < 6)); if (rr) mv.value = rr.id; }
+    const show = () => {
+      res.innerHTML = ''; const p = arr.find(q => q.key === one.value), q = arr.find(z => z.key === other.value); if (!p || !q || p === q) { res.append(note('Choose two different pulses.')); return; }
+      const dt = q.t - p.t, c = UF.cross(p, q), ct = UF.contrast(p, q, dt), rows = [['Second pulse arrives', `${T(Math.abs(dt))} ${dt >= 0 ? 'after' : 'before'} the first (${fmtLen(Math.abs(dt) * 299.792458e-6)} of path)`]];
+      if (c) rows.push(['Overlap now (1 = pulses on top of each other)', c.at(-dt).toFixed(3)], ['Cross-correlation width (time resolution)', T(c.fwhm)]); if (ct != null) rows.push(['Fringe contrast left at this delay', U.fmt(ct * 100, 1) + ' %']);
+      const near = Math.hypot((p.o || [0])[0] - (q.o || [0])[0], ((p.o || [0, 0])[1] || 0) - ((q.o || [0, 0])[1] || 0)); res.append(table(['', 'Value'], rows)); if (near > 0.3) res.append(note('The two beams meet the part at different places. Overlap in space matters as much as in time.'));
+      if (c) { const [x, u] = tax(c.x); res.append(line(x, c.y, '#d1242f', u, `Delay between the pulses (${u})`)); }
+    };
+    const zero = btn('Set time zero', () => {
+      msg.innerHTML = ''; const z = UF.timeZero(S.doc, sel.value, one.value, other.value, mv.value);
+      if (!z || z.error) { msg.append(note(z && z.error === 'lost' ? `Moving this part would need ${fmtLen(Math.abs(z.shift))} of travel, and a beam misses on the way. Make the arms more equal first, or move another part.` : 'Moving this part does not change the time between these two pulses. Choose a retroreflector or mirror that only one of them meets.')); return; }
+      const o = RNBX.getObj(mv.value); RNBX.history.checkpoint(); o.x = z.x; o.y = z.y; RNBX.changed(); load(); two.append(note(`Moved ${nameOf(o)} by ${fmtLen(Math.abs(z.shift))} (${U.fmt(Math.abs(z.shift) / (S.doc.style.scale || 10), 4)} mm in the drawing). The pulses now arrive together. Ctrl+Z undoes it.`));
+    });
+    one.onchange = other.onchange = show; two.append(el('h4', { text: 'Two pulses at this part' }), el('div', { class: 'lt-grid' }, field('First', one), field('Second', other), ...(parts.length ? [field('Move', mv)] : [])), ...(parts.length ? [el('div', { class: 'lt-foot' }, zero)] : []), msg, res); show();
+  };
+  const paint = () => {
+    out.innerHTML = ''; a = cur(); if (!a) { out.append(note('No pulse reaches this part.')); r = null; measure(); return; } r = UF.analyse(a); const tot = UF.total(a);
+    const rows = [['Duration (FWHM)', `${T(r.fwhm)}, from ${T(a.tau)} at the laser`]];
+    if (!r.over) rows.push(['Shortest this spectrum allows', T(r.limit)], ['Bandwidth (FWHM)', `${sig(r.nm)} nm, ${sig(r.thz)} THz`], ['Time–bandwidth product', r.tbp.toFixed(3) + (a.shape === 'sech' ? ' (sech² at best 0.315)' : ' (Gaussian at best 0.441)')]);
+    rows.push(['Pulse energy', r.energy >= 1000 ? sig(r.energy / 1000) + ' µJ' : r.energy >= 0.1 ? sig(r.energy) + ' nJ' : sig(r.energy * 1000) + ' pJ'], ['Peak power', si(r.peak, 'W')], [`Peak intensity (beam radius ${fmtLen(a.w)})`, si(r.peakI, 'W/cm²')], ['Peak fluence', r.fluence < 0.1 ? sig(r.fluence * 1000) + ' µJ/cm²' : sig(r.fluence) + ' mJ/cm²'], ['Time of flight from the laser', T(a.t)]);
+    out.append(table([`${U.fmt(r.lam, 1)} nm`, 'Value'], rows));
+    if (S.doc.style.beamModel !== 'gaussian') out.append(note('Intensity uses the drawn beam width. Switch the beams to the Gaussian model (Figure settings) for real focus sizes.'));
+    if (r.over) out.append(note('This pulse is stretched thousands of times. Its width comes from the formula for a Gaussian pulse; the plots are left out.'));
+    else { const [x, u] = tax(r.time.x); out.append(el('div', { class: 'lt-pair' }, line(x, r.time.y, '#d1242f', u, `Time (${u}), early on the left`), line(r.spec.x, r.spec.y, '#5b8def', 'nm', 'Wavelength (nm)'))); if (r.clip < 0.98) out.append(note(`A filter on the way is narrower than the spectrum and removes ${U.fmt((1 - r.clip) * 100, 1)} % of the energy. That also limits how short the pulse can be.`)); }
+    const by = []; UF.budget(a).forEach(b => { const w = b.id ? S.doc.objects.find(o => o.id === b.id) : null, e = by.find(q => q.id === b.id && q.k === b.k && q.lam === b.lam); if (e) { e.gdd += b.gdd; e.tod += b.tod; e.L += b.L; e.n++; } else by.push(Object.assign({ name: w ? nameOf(w) : '–', n: 1 }, b)); });
+    if (by.length) out.append(el('h4', { text: 'What changed the pulse' }), table(['Part', 'What', 'GDD', 'Third order'], by.map(b => [b.name + (b.n > 1 && b.k === 'poly' ? ` × ${b.n}` : ''), b.k === 'mat' ? `${fmtLen(b.L)} of ${(RNBX.optics.MATERIALS[b.mat] || {}).name || b.mat}` : b.k === 'shg' ? `harmonic ${b.m}: ${U.fmt(b.lam, 1)} → ${U.fmt(b.lam / b.m, 1)} nm` : b.k === 'flt' ? 'cuts the spectrum' : 'set dispersion', b.k === 'shg' || b.k === 'flt' ? '' : U.fmt(b.gdd, 1) + ' fs²', b.k === 'shg' || b.k === 'flt' ? '' : U.fmt(b.tod, 1) + ' fs³']).concat([['Sum' + (by.some(b => b.k === 'shg') ? ' before the crystal' : ''), '', U.fmt(tot.gdd, 1) + ' fs²', U.fmt(tot.tod, 1) + ' fs³']])));
+    const tun = UF.tunable(S.doc, a), foot = el('div', { class: 'lt-foot' });
+    tun.forEach(id => { const o = RNBX.getObj(id); foot.append(btn(`Shortest pulse with ${nameOf(o)}`, () => { const c = UF.compress(S.doc, a, id); if (!c) return; RNBX.history.checkpoint(); RNBX.getObj(id).props.gdd = c.gdd; RNBX.changed(); load(); out.append(note(`${nameOf(o)} set to ${c.gdd} fs²${c.passes > 1 ? ` per bounce (${c.passes} bounces)` : ''}, from ${c.now}. Ctrl+Z undoes it.`)); })); });
+    if (tun.length) out.append(foot); else if (tot.gdd > 50 && r.fwhm > 1.05 * r.limit) out.append(note(`A Pulse compressor (library: Modulators & nonlinear) set to about ${U.fmt(-tot.gdd, 0)} fs² would make this pulse short again.`));
+    measure();
+  };
+  const load = () => { const t = RNBX.trace(S.doc), keep = pul.value; arr = UF.arrivals(t, sel.value); pul.innerHTML = ''; arr.forEach((q, i) => pul.append(el('option', { value: q.key, text: `${i + 1}: ${U.fmt(q.lambda, 1)} nm, ${fmtP(q.P)}` }))); if (arr.some(q => q.key === keep)) pul.value = keep; pField.style.display = arr.length > 1 ? '' : 'none'; paint(); pair(); };
+  const pField = field('Pulse', pul); sel.onchange = load; pul.onchange = paint; meas.onchange = measure;
+  box.append(el('div', { class: 'lt-grid' }, field('Look at the pulse at', sel), pField), out, el('h4', { text: 'What a pulse measurement would show' }), el('div', { class: 'lt-grid' }, field('Measurement', meas)), mOut, two); load();
+  const put = btn('Put the measurement in the figure', () => {
+    if (!m) return; box.closest('.modal').querySelector('.modal-head .icon-btn').click();
+    if (m.url) { RNBX.history.checkpoint(); const im = RNBX.createObject('image', 0, 0), s = Math.min(36, S.doc.page.height * 0.4); Object.assign(im.props, { href: m.url, w: s, h: s, aspect: 1 }); im.x = S.doc.page.width - s / 2 - 2; im.y = s / 2 + 2; RNBX.addObject(im); }
+    else RNBX.arrange.addDataPanel({ series: m.ys.map(([n, y], i) => ({ name: n, x: m.x, y, color: ['#d1242f', '#5b8def'][i] })), xlabel: m.xl, ylabel: m.yl });
+    RNBX.toast('Added. It does not follow later changes; the Pulse analyser part does.', '', { label: 'Undo', fn: () => RNBX.history.undo() });
+  }), csv = btn('Download pulse (CSV)', () => { if (!r || r.over) return; const rows = [['Time (fs)', 'Intensity', '', 'Wavelength (nm)', 'Spectrum']], n = Math.max(r.time.x.length, r.spec.x.length), g = (x, d) => (x == null ? '' : U.round(x, d)); for (let i = 0; i < n; i++) rows.push([g(r.time.x[i], 3), g(r.time.y[i], 6), '', g(r.spec.x[i], 4), g(r.spec.y[i], 6)]); U.download(new Blob([LT.csv(rows)], { type: 'text/csv' }), 'pulse.csv'); });
+  return [put, csv];
+};
 /* quantum optics: photon pairs at two detectors, a scan of one setting, a Bell test */
 pane.quant = box => {
   const Q = RNBX.quantum, doc = S.doc, xs = Q.crystals(doc);
@@ -529,7 +597,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, quantum, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, ultrafast, quantum, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;

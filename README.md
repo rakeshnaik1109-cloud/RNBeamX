@@ -46,7 +46,7 @@ The tracer is a real 2D optical model, not just a line router:
 - **Dispersion**: prisms refract with Sellmeier glass data (N-BK7, fused silica, SF11, CaF₂, sapphire); gratings use the grating equation for any orders.
 - **Nonlinear and active**: SHG / THG crystals, AOM diffraction orders, samples that emit Raman or fluorescence light back through the optics.
 - **Fibres**: couplers joined by a fibre carry light to the far end, with a set efficiency or one **calculated** from the beam (Gaussian mode overlap behind the coupling lens for single-mode fibres, core and NA for multimode).
-- **Ultrafast pulses**: pulse duration on a laser; glass adds its group-delay dispersion, chirped mirrors and a pulse compressor add their own, and detectors report the broadened pulse width.
+- **Ultrafast pulses**: the pulse as a field, taken through every glass, mirror, filter, compressor and doubling crystal on its path. Duration, spectrum, energy, peak power and intensity at any part; autocorrelation (intensity and interferometric), FROG and cross-correlation; which part stretched the pulse, the best compressor setting, and time zero between two pulses. A live pulse analyser shows it in the figure, and doubling crystals can calculate their efficiency from pulse and focus.
 - **Beams off the table**: fold mirrors and periscopes send light up microscope towers or to a new height; lenses, objectives, samples and detectors can lie flat with a vertical axis.
 - **Gaussian beams**: true waists, Rayleigh ranges and M², with focus labels (2w₀).
 - **Ghost reflections**: Fresnel reflections at glass surfaces (s and p, so Brewster windows work), uncoated or AR-coated.
@@ -129,7 +129,7 @@ CSV*. Author website: [rakeshnaik1109-cloud.github.io/RakeshNaik](https://rakesh
 index.html              application shell
 css/                    style.css (tokens, controls) · layout.css (panels, canvas)
 js/core/                utils (vectors, colour, complex) · state (document, events, undo)
-js/engine/              optics (Jones, Sellmeier, filters) · quantum (photon pairs) · labcalc (cavities, fibres, pulses, laser safety) · optimise (goal-driven search) · waveoptics (field propagation, masks) · tracer (beam tracing)
+js/engine/              optics (Jones, Sellmeier, filters) · quantum (photon pairs) · ultrafast (pulse fields) · labcalc (cavities, fibres, pulses, laser safety) · optimise (goal-driven search) · waveoptics (field propagation, masks) · tracer (beam tracing)
 js/components/          library (registry, drawing kit) · sources · optics · detectors · vertical · photonics · optomechanics · plot · annotations
 js/render/              text markup · defs (gradients) · beams · renderer (2D/SVG) · renderer3d · labels (auto placement)
 js/anim/                animation (keyframes, easing, playback) · presets (one-click animations)
@@ -141,7 +141,7 @@ dist/                   single-file build (python3 build-standalone.py)
 
 ## Tests
 
-`npm test` runs about 870 checks: the physics (thin films, SPR and gratings against
+`npm test` runs about 960 checks: the physics (thin films, SPR and gratings against
 closed forms, published values and limiting cases) and the app itself in headless
 Chromium (every part and template, exports, share links, touch devices). GitHub runs
 them on every push. See [tests/README.md](tests/README.md).

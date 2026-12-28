@@ -63,7 +63,7 @@ module.exports = async ({ base, getBrowser, H }) => {
   H.check('… the parts list tab', r.tabs.bom.tables === 1 && r.tabs.bom.buttons.includes('Download CSV'), r.tabs.bom.buttons);
   H.check('… laser safety cards for the template\'s laser', /MPE/.test(r.tabs.safety.text), r.tabs.safety.text.slice(0, 300));
   H.check('… the cavity designer draws the mode and the stability diagram; too long a cavity is unstable', r.tabs.cavity.svgs === 2 && /unstable/.test(r.tabs.unstable), r.tabs.unstable);
-  H.check('Lab menu lists the eight tools', r.menu.length === 8, r.menu);
+  H.check('Lab menu lists the nine tools', r.menu.length === 9, r.menu);
   const pal = await page.evaluate(async () => { RNBX.command.open(); await new Promise(r => setTimeout(r, 50)); const inp = document.querySelector('.modal input'); inp.value = 'laser safety'; inp.dispatchEvent(new Event('input')); await new Promise(r => setTimeout(r, 50)); const t = document.querySelector('.modal').innerText; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); return t; });
   H.check('command palette finds “laser safety”', /Laser safety/.test(pal), pal.slice(0, 200));
   H.check('no errors', page.errors.length === 0, page.errors);

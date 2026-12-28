@@ -152,6 +152,27 @@ det('powermeter', 'Power meter', 'PM', {
   mount: true,
 });
 
+/* pulse analyser: its screen shows the pulse that arrives (render fills S.pulses) */
+const SHOW = [['pulse', 'Pulse (intensity against time)'], ['spectrum', 'Spectrum'], ['ac', 'Autocorrelation'], ['iac', 'Interferometric autocorrelation'], ['frog', 'FROG trace (second harmonic)']];
+det('pulsemeter', 'Pulse analyser (live)', 'PA', {
+  keywords: 'pulse analyser autocorrelator frog spider femtosecond ultrafast ultrashort duration spectrum chirp',
+  defaults: { L: 26, H: 18, show: 'pulse' },
+  params: [{ key: 'show', label: 'Screen shows', type: 'select', options: SHOW }, { key: 'L', label: 'Length', type: 'number', unit: 'mm', min: 10, max: 80, step: 0.5 }, { key: 'H', label: 'Height', type: 'number', unit: 'mm', min: 8, max: 60, step: 0.5 }],
+  hint: 'Give the laser a pulse duration. The screen follows every change in the setup.',
+  labelPos: [0, 12],
+  bbox: p => [-p.L / 2, -p.H / 2, p.L / 2, p.H / 2],
+  draw(p, S, obj) {
+    const L = p.L, h = p.H, x0 = -L / 2 + L * 0.08, y0 = -h / 2 + h * 0.08, w = L * 0.86, sh = h * 0.7, r = S.pulses && obj && S.pulses[obj.id], fs = Math.min(h * 0.13, w * 0.12);
+    let s = H.rect(S, -L / 2, -h / 2, L, h, S.shaded ? '#e4e8ed' : '#ffffff', 'rx="0.7"') + `<rect x="${n(-L / 2 - 0.5)}" y="-1.1" width="0.9" height="2.2" fill="${S.fill('black')}"/><rect x="${n(x0)}" y="${n(y0)}" width="${n(w)}" height="${n(sh)}" rx="0.4" fill="#0e1216"/>`;
+    if (r && r.frog && r.url) s += `<image x="${n(x0 + 0.4)}" y="${n(y0 + 0.4)}" width="${n(w - 0.8)}" height="${n(sh - 0.8)}" preserveAspectRatio="none" href="${r.url}" xlink:href="${r.url}"/>`;
+    const line = y => { const a = r.x[0], b = r.x[r.x.length - 1], N = r.x.length, st = Math.max(1, Math.floor(N / 900)); let d = ''; for (let i = 0; i < N; i += st) d += (d ? ' L ' : 'M ') + (x0 + 0.5 + (w - 1) * (r.x[i] - a) / (b - a)).toFixed(3) + ' ' + (y0 + sh - 0.6 - (sh - 1.4) * y[i]).toFixed(3); return `<path d="${d}" fill="none" stroke="#7fe0a8" stroke-width="${n(Math.min(0.35, h * 0.018))}" stroke-linejoin="round"/>`; };
+    if (r && r.x) s += line(r.y) + (r.y2 ? line(r.y2) : '');
+    return s + `<text x="${n(x0)}" y="${n(h / 2 - h * 0.075)}" font-family="monospace" font-weight="700" font-size="${n(fs)}" fill="${S.shaded ? '#2b2f36' : S.ink}">${r ? r.text : 'pulse'}</text>`;
+  },
+  optics: p => [{ kind: 'absorb', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2] }],
+  solid: (p, bh) => [{ kind: 'box', x: [-p.L / 2, p.L / 2], y: [-p.H / 2, p.H / 2], z: [bh - 5, bh + 5], mat: 'body' }],
+});
+
 det('beamdump', 'Beam dump / block', 'BD', {
   keywords: 'beam dump block stop trap absorber',
   defaults: { s: 4 }, labelShow: false,

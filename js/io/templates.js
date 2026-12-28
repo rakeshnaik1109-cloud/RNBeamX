@@ -114,7 +114,7 @@ T.list.push({
     const m3 = mk('mirror', 72, 60, ang(L, DN), {}, 'M3', [-7, 0]);
     const m4 = mk('mirror', 72, 80, ang(DN, R), {}, 'M4', [-7, 2]);
     const l2 = mk('lens', 128, 80, 0, { f: 220 }, 'L2', [0, 7]);
-    const smp = mk('sample', 150, 80, 0, { look: 'slide', T: 1, w: 1, h: 9 }, 'Sample', [8, -5]);
+    const smp = mk('sample', 150, 80, 45, { look: 'slide', T: 1, w: 1, h: 9 }, 'Sample', [8, -5]);
     const pd = mk('pd', 172, 80, 0, {}, 'PD', [0, 6]);
     const bd = mk('beamdump', 150, 93, 90, {});
     const lock = mk('instrument', 172, 45, 0, { text: 'Lock-in', icon: 'meter', w: 15, h: 9 });
@@ -487,6 +487,28 @@ T.list.push({
   },
 });
 
+/* ---------- ultrafast pulses ---------- */
+T.list.push({
+  id: 'autocorr', name: 'Interferometric autocorrelator', desc: 'Two copies of a 30 fs pulse meet in a doubling crystal; Lab ▸ Ultrafast pulses shows the fringes, the width and the time zero of the delay arm',
+  build() {
+    const d = base('nature-2', 150, 92, 'Autocorrelator', { beamWidth: 0.8, beamModel: 'gaussian' }), x = 56, y = 48;
+    d.objects.push(mk('laser', 20, y, 0, { lambda: 800, pulsed: true, tau: 30, power: 100, text: 'fs', L: 20, H: 8 }, '800 nm, 30 fs', [0, 8]), mk('bscube', x, y, 0, {}, 'BS', [-6, 6]),
+      mk('mirror', x, 20, -90, {}, 'M1', [0, -5]), mk('stage', x + 30, y, 0, { L: 14, W: 12 }), mk('mirror', x + 28.01, y, 0, {}, 'M2 (delay)', [0, -9]),
+      mk('lens', x, 60, 90, { f: 50, d: 8 }, 'L', [7, 0]), mk('crystal', x, 65, 90, { L: 3, H: 5, effMode: 'calc', thick: 0.1 }, 'BBO', [8, 1]), mk('filter', x, 73, 90, { mode: 'shortpass', edge: 600, d: 7 }, 'SP', [7, 0]), mk('pmt', x, 84, 90, {}, 'PMT', [10, 0]));
+    return d;
+  },
+});
+T.list.push({
+  id: 'dispersion', name: 'Dispersion compensation', desc: 'Glass and an objective stretch a 25 fs pulse; a prism compressor makes it short again at the sample. Live pulse analysers show both',
+  build() {
+    const d = base('nature-2', 178, 86, 'Dispersion compensation', { beamWidth: 0.8 }), y = 52;
+    d.objects.push(mk('laser', 16, y, 0, { lambda: 800, pulsed: true, tau: 25, power: 100, text: 'fs', L: 20, H: 8 }, '800 nm, 25 fs', [0, 8]), mk('compressor', 48, y, 0, { gdd: -1200 }, 'Prism compressor', [0, 7]),
+      mk('bsplate', 72, y, 45, { R: 0.1 }, 'BS', [5, 5]), mk('window', 92, y, 0, { t: 1, mat: 'N-BK7' }, '10 mm glass', [0, 8]), mk('objective', 112, y, 0, { gdd: 750 }, 'Objective', [0, 8]));
+    const o = d.objects, pa = mk('pulsemeter', 72, 22, -90, {}, 'before the glass', [21, 0]), pb = mk('pulsemeter', 154, y, 0, {}, 'at the sample', [0, 12.5]);
+    o.push(pa, pb); return d;
+  },
+});
+
 /* ---------- quantum optics: photon pairs ---------- */
 const polar = (x, y, a, r) => [U.round(x + r * Math.cos(U.rad(a)), 4), U.round(y + r * Math.sin(U.rad(a)), 4)];
 T.list.push({
@@ -535,7 +557,7 @@ T.GROUPS = [
   ['Quantum optics', ['hom', 'bell', 'heralded']],
   ['Microscopy & imaging', ['epifluor', 'confocal', 'lightsheet', 'raman', 'tower', 'fourf', 'aberration']],
   ['Spectroscopy & sensing', ['spectro', 'uvvis', 'darkfield', 'ftir', 'spr', 'ramanprobe', 'biosensor']],
-  ['Lasers & ultrafast', ['pumpprobe', 'gaussian', 'expander', 'ga-shg']],
+  ['Lasers & ultrafast', ['autocorr', 'dispersion', 'pumpprobe', 'gaussian', 'expander', 'ga-shg']],
   ['Devices & photonics', ['ring', 'absorber']],
   ['Lab & chemistry', ['nanoprep', 'lockinbench', 'evaporator']],
   ['Results figures', ['results']],

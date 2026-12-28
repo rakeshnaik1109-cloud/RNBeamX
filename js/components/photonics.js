@@ -46,8 +46,9 @@ lib.register({
 lib.register({
   type: 'compressor', name: 'Pulse compressor (GDD)', abbr: 'PC', category: 'Modulators & nonlinear',
   keywords: 'pulse compressor stretcher prism pair grating pair treacy gdd dispersion chirp ultrafast femtosecond cpa',
-  defaults: { gdd: -1000, look: 'prisms', L: 18, H: 7 },
+  defaults: { gdd: -1000, tod: 0, look: 'prisms', L: 18, H: 7 },
   params: [{ key: 'gdd', label: 'Group-delay dispersion', type: 'number', unit: 'fs²', min: -1e7, max: 1e7, step: 10, hint: 'negative compresses pulses chirped by glass; positive stretches them' },
+    { key: 'tod', label: 'Third-order dispersion', type: 'number', unit: 'fs³', min: -1e9, max: 1e9, step: 10 },
     { key: 'look', label: 'Inside', type: 'select', options: [['prisms', 'Prism pair'], ['gratings', 'Grating pair (Treacy)'], ['box', 'Plain box']] },
     { key: 'L', label: 'Length', type: 'number', unit: 'mm', min: 6, max: 80, step: 0.5 }, { key: 'H', label: 'Height', type: 'number', unit: 'mm', min: 3, max: 40, step: 0.5 }],
   variants: [{ name: 'Pulse stretcher (positive GDD)', props: { gdd: 20000, look: 'gratings' }, keywords: 'stretcher chirped pulse amplification cpa' }],
@@ -65,7 +66,7 @@ lib.register({
     }
     return s;
   },
-  optics: p => [{ kind: 'pass', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2], gdd: +p.gdd || 0 }],
+  optics: p => [{ kind: 'pass', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2], gdd: +p.gdd || 0, tod: +p.tod || 0 }],
   solid: (p, bh) => [{ kind: 'box', x: [-p.L / 2, p.L / 2], y: [-p.H / 2, p.H / 2], z: [bh - p.H / 2, bh + p.H / 2], mat: 'body' }],
 });
 

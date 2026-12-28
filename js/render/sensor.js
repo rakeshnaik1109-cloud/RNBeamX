@@ -150,6 +150,8 @@ SN.waveUrl = (r, { map = 'beam', log = false, colour } = {}) => {
   } else SN.paint(im, N, N, i => tone(r.I[i], r.peak), map, r.colours && r.colours[0] ? colour(r.colours[0]) : '#ff3030');
   ctx.putImageData(im, 0, 0); return cv.toDataURL('image/png');
 };
+/* a square map of values 0 to 1 as a picture */
+SN.mapUrl = (v, n, map = 'viridis') => { if (typeof document === 'undefined') return ''; const cv = document.createElement('canvas'); cv.width = cv.height = n; const c = cv.getContext('2d'), im = c.createImageData(n, n); SN.paint(im, n, n, i => v[i], map, '#ffffff'); c.putImageData(im, 0, 0); return cv.toDataURL('image/png'); };
 SN.wave = (doc, trace, o) => {
   const WO = RNBX.waveoptics, plan = WO.paths(doc, trace, o.id), p = o.props; if (!plan.paths.length) return null;
   const colour = c => lib.colorOf(doc, c.lambda, c.color), tidy = (k, v) => typeof v === 'number' ? +v.toPrecision(9) : v, turn = plan.paths.map(q => Object.assign({}, q, { ph: U.round((q.ph - plan.paths[0].ph) % (2 * Math.PI), 3) }));

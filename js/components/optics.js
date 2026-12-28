@@ -272,10 +272,11 @@ lib.register({
 
 lib.register({
   type: 'objective', name: 'Microscope objective', abbr: 'OBJ', category: 'Lenses & objectives', keywords: 'objective microscope na immersion confocal focusing',
-  defaults: { fd: 3, L: 9, D1: 6, D2: 3, mag: '50×', band: 'auto', f: 0 },
+  defaults: { fd: 3, L: 9, D1: 6, D2: 3, mag: '50×', band: 'auto', f: 0, gdd: 0 },
   params: [
     { key: 'fd', label: 'Working distance (drawn)', type: 'number', unit: 'mm', min: 0.2, max: 40, step: 0.1, hint: 'Distance from the nose to the focus on the page' },
     { key: 'mag', label: 'Magnification (engraved)', type: 'text' },
+    { key: 'gdd', label: 'GDD of the glass inside', type: 'number', unit: 'fs²', min: -1e5, max: 1e5, step: 50, hint: 'stretches ultrashort pulses; the maker states it, often 1000 to 3000 fs² at 800 nm' },
     { key: 'L', label: 'Barrel length', type: 'number', unit: 'mm', min: 3, max: 30, step: 0.5 },
     { key: 'D1', label: 'Back diameter', type: 'number', unit: 'mm', min: 2, max: 20, step: 0.5 },
     { key: 'D2', label: 'Nose diameter', type: 'number', unit: 'mm', min: 1, max: 20, step: 0.5 },
@@ -300,11 +301,11 @@ lib.register({
   // An upright (vertical) objective keeps a single lens at the nose.
   optics: (p, obj, doc) => {
     const sc = doc ? doc.style.scale : 10, fd = p.fd || 3;
-    if (obj && RNBX.isVertical(obj)) return [{ kind: 'lens', a: [p.L / 2, -p.D1 / 2], b: [p.L / 2, p.D1 / 2], f: fd * sc }];
+    if (obj && RNBX.isVertical(obj)) return [{ kind: 'lens', a: [p.L / 2, -p.D1 / 2], b: [p.L / 2, p.D1 / 2], f: fd * sc, gdd: +p.gdd || 0 }];
     const back = -p.L / 2, k = (obj && obj.scale) || 1;
     return [
       { kind: 'aperture', a: [back, -p.D1 / 2], b: [back, p.D1 / 2], r: p.D1 / 2 * 0.92 * k },
-      { kind: 'lens', a: [back + 0.05, -p.D1 / 2], b: [back + 0.05, p.D1 / 2], f: ((p.L / 2 - back - 0.05) * k + fd) * sc },
+      { kind: 'lens', a: [back + 0.05, -p.D1 / 2], b: [back + 0.05, p.D1 / 2], f: ((p.L / 2 - back - 0.05) * k + fd) * sc, gdd: +p.gdd || 0 },
     ];
   },
   solid: (p, bh) => [
@@ -622,9 +623,14 @@ boxDevice('eom', 'Electro-optic modulator', 'EOM', 'Modulators & nonlinear', {
 });
 boxDevice('crystal', 'Nonlinear crystal', 'BBO', 'Modulators & nonlinear', {
   keywords: 'nonlinear crystal shg bbo lbo ktp ppln harmonic generation frequency doubling',
-  defaults: { L: 5, H: 5, eff: 0.3, harmonic: 2 },
+  defaults: { L: 5, H: 5, eff: 0.3, harmonic: 2, effMode: 'set', thick: 1, deff: 2, nc: 1.66, gvm: 194 },
   params: [{ key: 'harmonic', label: 'Harmonic order', type: 'select', options: [[2, 'Second (SHG, λ/2)'], [3, 'Third (THG, λ/3)']] },
-    { key: 'eff', label: 'Conversion efficiency', type: 'range', min: 0, max: 1, step: 0.01 }],
+    { key: 'effMode', label: 'Efficiency', type: 'select', options: [['set', 'Set by hand'], ['calc', 'Calculated from pulse and focus']], show: p => +p.harmonic === 2, hint: 'phase matched, second harmonic only; the preset numbers are for BBO at 800 nm' },
+    { key: 'eff', label: 'Conversion efficiency', type: 'range', min: 0, max: 1, step: 0.01, show: p => p.effMode !== 'calc' || +p.harmonic !== 2 },
+    { key: 'thick', label: 'Crystal thickness (real)', type: 'number', unit: 'mm', min: 0.001, max: 100, step: 0.1, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'deff', label: 'Nonlinear coefficient d_eff', type: 'number', unit: 'pm/V', min: 0.001, max: 200, step: 0.1, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'nc', label: 'Refractive index', type: 'number', min: 1, max: 5, step: 0.01, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'gvm', label: 'Group delay between the colours', type: 'number', unit: 'fs/mm', min: -5000, max: 5000, step: 1, show: p => p.effMode === 'calc' && +p.harmonic === 2, hint: 'BBO, 800 → 400 nm: 194 fs/mm' }],
   variants: [{ name: 'PPLN crystal', abbr: 'PPLN', props: { L: 12, H: 3 }, keywords: 'ppln periodically poled' }],
   mat3d: 'crystal',
   draw(p, S) {
@@ -632,7 +638,7 @@ boxDevice('crystal', 'Nonlinear crystal', 'BBO', 'Modulators & nonlinear', {
     for (let x = -p.L / 2 + 0.9; x < p.L / 2; x += 0.9) s += H.line(S, x, -p.H / 2, x - 0.6, p.H / 2, '', 0.35, '#b56f93');
     return s + H.sheen(S, -p.L / 2, -p.H / 2, p.L, p.H * 0.4);
   },
-  optics: p => [{ kind: 'shg', a: [0, -p.H / 2], b: [0, p.H / 2], eff: p.eff, harmonic: Number(p.harmonic) }],
+  optics: p => [{ kind: 'shg', a: [0, -p.H / 2], b: [0, p.H / 2], eff: p.eff, harmonic: Number(p.harmonic), calc: p.effMode === 'calc' ? { L: +p.thick || 1, deff: +p.deff || 0, n: +p.nc || 1.66, gvm: +p.gvm || 0 } : null }],
 });
 boxDevice('spdc', 'Photon-pair crystal (SPDC)', 'SPDC', 'Modulators & nonlinear', {
   keywords: 'spdc parametric down conversion photon pair entangled entanglement bell quantum optics signal idler heralded single photon bbo ppktp hong ou mandel',

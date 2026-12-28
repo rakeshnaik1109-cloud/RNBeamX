@@ -949,6 +949,8 @@ into real ones.
   see *Wave optics* below.
 - **Quantum optics**: coincidences of photon pairs, scans and a Bell test; see
   *Quantum optics* below.
+- **Ultrafast pulses**: duration, dispersion, pulse measurements and time zero; see
+  *Pulses and dispersion* below.
 - **Tolerance analysis**: pick a detector, a placement error σ (mm) and an angle
   error σ (mrad). Every optical part is moved and turned at random (Gaussian,
   seeded so the same run repeats) for the number of trials you set. The result is
@@ -1106,11 +1108,46 @@ Tick **Pulsed** on a laser and set a **Pulse duration** (FWHM, fs). Glass the be
 crosses inside prisms, windows and real lenses adds its group-delay dispersion
 (GVD from the Sellmeier data, e.g. N-BK7 44.7 fs²/mm at 800 nm), a mirror can add
 a **GDD per bounce** (*Chirped mirror* variant), and the **Pulse compressor (GDD)**
-part adds a set GDD (prism or grating pair, or a stretcher). Detectors report the
-total GDD and the width of a transform-limited Gaussian pulse after it:
-τ = τ₀ √(1 + (4 ln 2 · GDD / τ₀²)²). Thin (ideal) lenses carry no glass and add
-none, and the angular dispersion of a real prism pair is not computed: use the
-compressor part for that.
+part adds a set GDD and third-order dispersion (prism or grating pair, or a
+stretcher). A microscope objective can be given the GDD of its glass, and a fibre
+adds that of its fused silica. Lengths count at the drawing scale: with 1 mm drawn
+= 10 mm, a window drawn 1 mm thick is 10 mm of glass. Thin (ideal) lenses carry no
+glass and add none.
+
+The laser also has a **pulse shape** (Gaussian or sech²), a **repetition rate**
+(power ÷ rate = pulse energy) and a **chirp** at its exit.
+
+**Lab ▸ Ultrafast pulses** shows the pulse at any part it reaches:
+
+- duration, the shortest its spectrum allows, bandwidth, energy, peak power,
+  intensity and fluence, with plots of pulse and spectrum;
+- **What changed the pulse**: the dispersion of every part on the way. *Shortest
+  pulse with …* sets a compressor or chirped mirror for the highest peak;
+- **What a pulse measurement would show**: intensity autocorrelation,
+  interferometric autocorrelation (8:1) or a second-harmonic FROG trace;
+- **Two pulses at this part**: how far apart they arrive, their cross-correlation
+  and the fringe contrast left. *Set time zero* moves a retroreflector or mirror
+  until both arrive together.
+
+**Pulse analyser (live)** (*Detectors*) draws any of these on its screen in the
+figure and follows every edit and animation (not in the 3D view).
+
+A **Nonlinear crystal** has its efficiency set by hand, or *Calculated from pulse
+and focus*: thickness, d_eff, index and the group delay between the colours (the
+preset is BBO, 800 to 400 nm). It uses the Boyd–Kleinman focusing factor at the
+best phase matching and levels off at strong pumping. Use the Gaussian beam model
+for a real focus size. The doubled pulse is the square of the first, longer in a
+thick crystal.
+
+Templates: *Interferometric autocorrelator*, *Dispersion compensation*,
+*Pump–probe with delay line*.
+
+**Not included:** self-phase modulation and other effects of intensity in glass,
+the angular dispersion of a drawn prism or grating pair (use the compressor part),
+the dispersion of air, thin-film coatings and thin lenses, spatial walk-off,
+and the pulse length of light from an OPO or of fluorescence. Fringe images,
+wave-optics pictures and the interference readout treat the light as continuous;
+the detector's readout says when pulses arrive too far apart for fringes.
 
 ### Fabry–Pérot cavity
 

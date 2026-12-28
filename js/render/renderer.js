@@ -147,6 +147,8 @@ R.build = (srcDoc, opt = {}) => {
   const I = !!opt.interactive;
   S.time = time; S.live = I;   // panels that follow the animation (sensorgram)
   const objs = doc.objects.filter(o => !o.hidden && lib.get(o.type));
+  // live pulse analysers: what arrives at each
+  if (RNBX.ultrafast) objs.filter(o => o.type === 'pulsemeter').forEach(o => { const r = RNBX.ultrafast.screen(trace, o); if (r.frog && RNBX.sensor) r.url = RNBX.sensor.mapUrl(r.frog.I, r.frog.n); (S.pulses = S.pulses || {})[o.id] = r; });
   // live coincidence counters: what they read in this setup
   if (RNBX.quantum) objs.filter(o => o.type === 'coinc').forEach(o => { (S.counts = S.counts || {})[o.id] = RNBX.quantum.readout(doc, o); });
 

@@ -4709,14 +4709,18 @@ RNBX.trace = function trace(doc, opt = {}) {
   const gauss = doc.style.beamModel === 'gaussian';
   const gMag = doc.style.gaussMag || 10;            // drawn width exaggeration
   const ghosts = doc.style.ghosts && doc.style.ghosts !== 'off' ? doc.style.ghosts : null;
-  const segments = [], hits = {}, fiberLight = {}, coupling = {}, pairs = {};
+  const segments = [], hits = {}, fiberLight = {}, coupling = {}, pairs = {}, pulsesAt = {}, doubling = {};
   let depol = 0;
   sources.forEach(s => { if (s.viaFiber) { const fl = fiberLight[s.viaFiber] = fiberLight[s.viaFiber] || {}; fl[s.lambda] = (fl[s.lambda] || 0) + (s.Pin || s.P); } });
 
   const startQ = (r, lamNm, M2) => O.qWaist(Math.max(1e-4, Math.abs(r.w || 0.35) * scale / gMag), lamNm * 1e-6, M2 || 1);
   const queue = sources.map(r => Object.assign({ s: 0, depth: 0, last: -1, inside: null, P0: r.P, z: 0, vz: 0, opl: 0, phx: 0, nmed: 1 }, r,
-    { q: gauss ? startQ(r, r.lambda, r.M2) : null, M2: r.M2 || 1 }));
+    { q: gauss ? startQ(r, r.lambda, r.M2) : null, M2: r.M2 || 1 }, r.tau > 0 ? { gdd: r.chirp || 0, pl0: { tau: r.tau, shape: r.shape || 'gauss', rep: r.rep || 80, lam: r.lambda }, pch: r.chirp ? [{ k: 'poly', gdd: r.chirp, tod: 0, id: r.src }] : [], rt: r.src } : {}));
   let guard = 0;
+  // pulses carry what they met on the way (pch), for engine/ultrafast.js; rt is their route, to tell two pulses of one colour apart
+  const chain = (ray, e) => (ray.pch ? { pch: ray.pch.concat([e]) } : {});
+  const arrive = (id, ray, o, opl, w, q) => { (pulsesAt[id] = pulsesAt[id] || []).push(Object.assign({}, ray.pl0, { ch: ray.pch, P: ray.P, lambda: ray.lambda, opl, src: ray.src, o, d: ray.d, key: U.round(ray.lambda, 3) + '|' + ray.rt, color: ray.color,
+    w: q ? O.qRadius(q, ray.lambda * 1e-6, ray.M2 || 1) : Math.abs(w || 0) * scale / gMag })); };
 
   // tS: direction of the surface a ray starts on (set through `base`), so its drawn beam is cut along that surface
   // op: what the element did to the beam's shape, for the wave-optics calculation (f: focal length in mm, r / mask: aperture or
@@ -4807,6 +4811,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     // the beam as it arrives at this surface (q, path length) — not as it left the last one
     const qa = base.q;
     const rayAt = Object.assign({}, ray, { q: qa, opl: base.opl, w, o: hit });
+    if (ray.tau > 0 && ray.pch && !ray.ghost) { if (!ray.inside && !ray.glass && (pulsesAt[s.obj.id] || []).length < 40) arrive(s.obj.id, ray, hit, base.opl, w, qa); ray.rt += '>' + s.obj.id; }
     const lensQ = f => (qa ? { q: O.qLens(qa, f * scale) } : {});
     switch (s.kind) {
       case 'mirror': {
@@ -4816,7 +4821,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         if (wmask) Tm = patch.op.T;
         if (s.f) { const f = s.f / scale; if (!vert) patch.d = lensDeflect(patch.d, s, hit, f); dw = dw - w / f; q = lensQ(f); }
         const piezo = (s.obj.props.piezo || 0) * 2e-6;   // nm → mm, double pass
-        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: base.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? Object.assign({ gdd: (ray.gdd || 0) + s.gdd }, chain(ray, { k: 'poly', gdd: s.gdd, tod: 0, id: s.obj.id })) : {})));
         break;
       }
       case 'splitter': {
@@ -4845,7 +4850,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const gh = T > 0 ? ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert) : null;
         if (gh) out.push(gh.g);
         const a = afterGhost(ray, gh), P0 = a.P == null ? ray.P : a.P, E0 = a.E || ray.E;
-        if (T > 0) out.push(child(ray, Object.assign({}, base, { P: P0 * T, E: O.scaleJ(E0, Math.sqrt(T)) })));
+        if (T > 0) out.push(child(ray, Object.assign({}, base, { P: P0 * T, E: O.scaleJ(E0, Math.sqrt(T)) }, s.mode === 'nd' ? {} : chain(ray, { k: 'flt', f: { mode: s.mode, center: s.center, width: s.width, edge: s.edge, T: s.T }, id: s.obj.id }))));
         else record(s.obj, rayAt);
         break;
       }
@@ -4853,7 +4858,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const f = (s.f || 100) / scale;
         const gh = ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert);
         if (gh) out.push(gh.g);
-        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } })));
+        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } }, s.gdd ? Object.assign({ gdd: (ray.gdd || 0) + s.gdd }, chain(ray, { k: 'poly', gdd: s.gdd, tod: 0, id: s.obj.id })) : {})));
         break;
       }
       case 'waveplate': {
@@ -4963,12 +4968,15 @@ RNBX.trace = function trace(doc, opt = {}) {
         break;
       }
       case 'shg': {
-        const eta = U.clamp(s.eff == null ? 0.3 : s.eff, 0, 1);
+        const m = s.harmonic || 2, phys = s.calc && m === 2 && RNBX.ultrafast && !ray.ghost, cw = Math.max(1e-4, Math.abs(w) * scale / gMag);
+        const sh = phys ? RNBX.ultrafast.shg({ P: ray.P, lam: ray.lambda, q: qa, w: cw, c: s.calc, pu: ray.tau > 0 && ray.pch ? Object.assign({}, ray.pl0, { ch: ray.pch }) : null }) : null;
+        if (sh && (!doubling[s.obj.id] || ray.P > doubling[s.obj.id].P)) doubling[s.obj.id] = Object.assign(sh, { P: ray.P });
+        const eta = sh ? U.clamp(sh.eff, 0, 1) : U.clamp(s.eff == null ? 0.3 : s.eff, 0, 1);
         if (eta < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - eta), E: O.scaleJ(ray.E, Math.sqrt(1 - eta)) })));
         if (eta > 0) {
           const E = ray.E ? O.scaleJ([C.scale(ray.E[1], -1), ray.E[0]], Math.sqrt(eta)) : null;
           const L2 = ray.lambda / (s.harmonic || 2);
-          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
+          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, ...(ray.tau > 0 ? Object.assign({ tau: ray.tau / Math.sqrt(m), gdd: (ray.gdd || 0) / m }, chain(ray, { k: 'shg', m, L: sh ? s.calc.L : 0, gvm: sh ? s.calc.gvm : 0, id: s.obj.id })) : {}), op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
         }
         break;
       }
@@ -4994,7 +5002,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         if (T > 0) out.push(child(ray, Object.assign({}, base, { P: ray.P * T, E: O.scaleJ(ray.E, Math.sqrt(T)) })));
         else record(s.obj, rayAt);
         if (s.emit && !ray.emitted) {
-          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
+          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, tau: 0, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
           const qBack = qa ? { q: { re: -qa.re, im: qa.im } } : {};
           if (s.emitDir !== 'forward') out.push(child(ray, Object.assign({}, base, em, qBack, vert ? { vz: -ray.vz } : { d: V.mul(d, -1) }, { dw: -ray.dw, last: -1, ignore: s.obj.id })));
           if (s.emitDir === 'forward' || s.emitDir === 'both') out.push(child(ray, Object.assign({}, base, em)));
@@ -5006,7 +5014,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const outs = (s.outs ? s.outs(ray.lambda) : []).filter(o => o.frac > 0 && o.lambda > 0);
         const used = Math.min(1, outs.reduce((a, o) => a + o.frac, 0));
         if (used < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - used), E: O.scaleJ(ray.E, Math.sqrt(1 - used)) })));
-        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
+        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, tau: 0, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
         break;
       }
       case 'circulator': {
@@ -5068,11 +5076,14 @@ RNBX.trace = function trace(doc, opt = {}) {
           if (!prev || ray.P > prev.Pin) coupling[link.id] = Object.assign(cp, { Pin: ray.P, lambda: ray.lambda, wIn, angle: ang, lens: f, fiberName: ftp.name });
         }
         fl[ray.lambda] = (fl[ray.lambda] || 0) + ray.P;
-        if (tdef && tdef.fiberSink) { record(target, Object.assign({}, ray, { P: ray.P * eff })); break; }
+        // pulses: the fused silica of the fibre
+        const fL = (link.props.length || 40) * scale, fgl = ray.tau > 0 ? Object.assign({ gdd: (ray.gdd || 0) + gvdOf('FS', ray.lambda) * fL }, chain(ray, { k: 'mat', mat: 'FS', L: fL, id: link.id })) : {};
+        if (tdef && tdef.fiberSink) { record(target, Object.assign({}, ray, { P: ray.P * eff }, fgl)); if (ray.tau > 0 && ray.pch) arrive(target.id, Object.assign({}, ray, { P: ray.P * eff }, fgl), null, base.opl + fL * 1.45, w, null); break; }
         // the fibre type sets the output: PM keeps the polarisation, multimode gives a bigger, worse beam
         const ft = RNBX.lib.fiberType(link.props), keepPol = !!ft.pm;
         const wOut = (port.w != null ? port.w : (target.props.beamWidth || doc.style.beamWidth) / 2) * (target.scale || 1) * ft.wk;
         out.push(child(ray, {
+          ...fgl,
           o: U.toWorld(target, port.o), d: V.norm(U.dirToWorld(target, port.d)), last: -1, ignore: tdef && tdef.portInside ? null : target.id, z: target.z || 0, vz: 0,
           s: base.s + (link.props.length || 40), opl: base.opl + (link.props.length || 40) * scale * 1.45,
           P: ray.P * eff, E: keepPol ? O.scaleJ(ray.E, Math.sqrt(eff)) : null,
@@ -5194,7 +5205,7 @@ RNBX.trace = function trace(doc, opt = {}) {
       }
       case 'pass':
         if (wmask) { const m = maskOf(); out.push(child(ray, Object.assign({}, base, { P: ray.P * m.T, E: O.scaleJ(ray.E, Math.sqrt(m.T)), op: m }))); break; }
-        out.push(child(ray, Object.assign({}, base, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, s.gdd != null ? Object.assign({ gdd: (ray.gdd || 0) + (s.gdd || 0) }, chain(ray, { k: 'poly', gdd: s.gdd || 0, tod: s.tod || 0, id: s.obj.id })) : {})));
         break;
       case 'absorb':
       default:
@@ -5270,7 +5281,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     const w = ray.w + ray.dw * len;
     const nm = ray.inside || ray.glass ? (ray.nmed || 1) : 1;
     const base = { o: end, last: bi, s: ray.s + len, opl: ray.opl + len * scale * nm, w, ignore: null, vlast: null, q: ray.q ? O.qProp(ray.q, len * scale) : null, tS: tEnd };
-    if (ray.tau && ray.gmat && nm > 1) base.gdd = (ray.gdd || 0) + gvdOf(ray.gmat, ray.lambda) * len * scale;   // pulses: material dispersion in glass
+    if (ray.tau && ray.gmat && nm > 1) { base.gdd = (ray.gdd || 0) + gvdOf(ray.gmat, ray.lambda) * len * scale; Object.assign(base, chain(ray, { k: 'mat', mat: ray.gmat, L: len * scale, id: s.obj.id })); }   // pulses: material dispersion in glass
     const out = [];
     interact(ray, s, end, base, out, { vertical: false, index: bi });
     for (const r of out) queue.push(r);
@@ -5298,7 +5309,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     h.interf = best;
     delete h.parts;
   });
-  return { segments, hits, fiberLight, coupling, pairs, truncated: segments.length >= MAX_SEGMENTS };
+  return { segments, hits, fiberLight, coupling, pairs, pulsesAt, doubling, truncated: segments.length >= MAX_SEGMENTS };
 };
 
 RNBX.getObjIn = (doc, id) => doc.objects.find(o => o.id === id);
@@ -5506,6 +5517,297 @@ Q.readout = (doc, o) => {
   const su = Q.setup(doc); if (!su || !su.P) return 'no pairs';
   const two = Q.counterInputs(doc, o, su); if (!two) return 'no pairs';
   return (o.props.show === 'p' ? 'P = ' + Q.joint(su.P, su.state, two[0], two[1], o.props.window * 1e-9).toFixed(3) : 'CC ' + Q.rateText(Q.counts(su, two[0], two[1], o.props).N));
+};
+})();
+
+</script>
+<script>
+/* js/engine/ultrafast.js */
+/* ═══════════════════════════════════════════════════════════
+   RNBeamX — engine/ultrafast.js
+   Ultrashort pulses, as a field on a time grid.
+
+   The tracer notes what each pulse met on its way (its "chain"): glass
+   with its thickness, mirrors and compressors with a group-delay
+   dispersion, filters, frequency-doubling crystals. Here the pulse of the
+   laser is taken through that chain,
+       A(Ω) → A(Ω) e^(−iφ(Ω)),  φ = k(ω)L from the Sellmeier data, to all orders
+       E(t) → E(t)^m            in a crystal (harmonic m, undepleted)
+   with the carrier and the group delay split off, so t = 0 is the arrival
+   of the centre colour. Convention: E(t) = Re a(t) e^(iω₀t); a positive
+   GDD delays blue against red.
+
+   Units: fs, nm, rad/fs, fs², fs³; glass and focus in mm; P in mW, the
+   repetition rate in MHz. Pure functions: trace or numbers in, numbers out.
+═══════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+const RNBX = window.RNBX = window.RNBX || {};
+const U = RNBX.util, O = RNBX.optics, UF = RNBX.ultrafast = {};
+const PI = Math.PI, C = 299.792458, LN2 = Math.LN2;                      // nm/fs
+const NMAX = 65536;
+
+/* ---------- FFT (radix 2, in place; sign −1: t → Ω, +1: Ω → t, unscaled) ---------- */
+const fft = (re, im, sign) => {
+  const N = re.length;
+  for (let i = 1, j = 0; i < N; i++) { let b = N >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let len = 2; len <= N; len <<= 1) {
+    const h = len >> 1, wr = new Float64Array(h), wi = new Float64Array(h);
+    for (let k = 0; k < h; k++) { const a = sign * 2 * PI * k / len; wr[k] = Math.cos(a); wi[k] = Math.sin(a); }
+    for (let i = 0; i < N; i += len) for (let k = 0; k < h; k++) {
+      const p = i + k, q = p + h, xr = re[q] * wr[k] - im[q] * wi[k], xi = re[q] * wi[k] + im[q] * wr[k];
+      re[q] = re[p] - xr; im[q] = im[p] - xi; re[p] += xr; im[p] += xi;
+    }
+  }
+};
+UF.fft = fft;
+
+/* ---------- glass ---------- */
+const known = mat => !!(O.MATERIALS[mat] && O.MATERIALS[mat].B);
+const kOf = (mat, w) => O.index(mat, 2 * PI * C / w) * w / C;             // rad/nm
+/* index, group index, GVD (fs²/mm) and third order (fs³/mm) */
+UF.glass = (mat, nm) => {
+  if (!known(mat)) return { n: 0, ng: 0, gvd: 0, tod: 0 };
+  const w = 2 * PI * C / nm, h = w * 0.004, k = [-3, -2, -1, 0, 1, 2, 3].map(i => kOf(mat, w + i * h));
+  return { n: O.index(mat, nm), ng: C * (k[1] - 8 * k[2] + 8 * k[4] - k[5]) / (12 * h), gvd: 1e6 * (-k[1] + 16 * k[2] - 30 * k[3] + 16 * k[4] - k[5]) / (12 * h * h),
+    tod: 1e6 * (k[0] - 8 * k[1] + 13 * k[2] - 13 * k[4] + 8 * k[5] - k[6]) / (8 * h * h * h) };
+};
+const gcache = new Map(), glass = (mat, nm) => { const k = mat + '|' + nm; if (!gcache.has(k)) { if (gcache.size > 400) gcache.clear(); gcache.set(k, UF.glass(mat, nm)); } return gcache.get(k); };
+
+/* ---------- what each element of a chain adds ---------- */
+UF.budget = pu => {
+  let lam = pu.lam;
+  return pu.ch.map(e => {
+    const r = { id: e.id, k: e.k, lam, gdd: 0, tod: 0, delay: 0, L: e.L || 0, mat: e.mat || '' };
+    if (e.k === 'mat') { const g = glass(e.mat, lam); r.gdd = g.gvd * e.L; r.tod = g.tod * e.L; r.delay = (g.ng - g.n) * e.L * 1e6 / C; }
+    else if (e.k === 'poly') { r.gdd = e.gdd || 0; r.tod = e.tod || 0; }
+    else if (e.k === 'shg') { lam /= e.m; r.m = e.m; }
+    return r;
+  });
+};
+/* second-order and third-order sum up to the first crystal */
+UF.total = pu => { const out = { gdd: 0, tod: 0 }; for (const b of UF.budget(pu)) { if (b.k === 'shg') break; out.gdd += b.gdd; out.tod += b.tod; } return out; };
+/* time of flight from the laser (fs), at the group velocity */
+UF.arrival = a => a.opl * 1e6 / C + UF.budget(a).reduce((s, b) => s + b.delay, 0);
+
+/* ---------- the pulse ---------- */
+/* intensity envelope, or 0-phase envelope, of the laser */
+const shape0 = (shape, tau) => shape === 'sech' ? t => 1 / Math.cosh(1.7627471740390859 * t / tau) : t => Math.exp(-2 * LN2 * t * t / (tau * tau));
+const fcache = new Map();
+/* field after the chain: { N, dt, re, im (centred, t = (i − N/2) dt), lam } or { over: true, fwhm } when it is stretched too far for the grid */
+UF.field = pu => {
+  const key = [pu.tau, pu.shape, pu.lam].join() + JSON.stringify(pu.ch.map(e => [e.k, e.mat, e.L, e.gdd, e.tod, e.m, e.gvm, e.f && [e.f.mode, e.f.center, e.f.width, e.f.edge]]));
+  if (fcache.has(key)) return fcache.get(key);
+  if (fcache.size > 60) fcache.delete(fcache.keys().next().value);
+  const r = compute(pu); fcache.set(key, r); return r;
+};
+const compute = pu => {
+  const { tau } = pu, B = UF.budget(pu), span = (pu.shape === 'sech' ? 6 : 4.5) * 4 * LN2 / tau;
+  let g = 0, d = 0, G = 0, D = 0, extra = 0, lam = pu.lam;
+  B.forEach((b, i) => { const e = pu.ch[i]; g += b.gdd; d += b.tod; G = Math.max(G, Math.abs(g)); D = Math.max(D, Math.abs(d)); if (e.k === 'shg') { extra += 2 * Math.abs((e.gvm || 0) * (e.L || 0)); lam /= e.m; }
+    if (e.k === 'flt' && e.f.width > 0 && ['bandpass', 'notch'].includes(e.f.mode || 'bandpass')) extra += 60 / (2 * PI * C * e.f.width / (b.lam * b.lam)); });
+  const dt = tau / 12, T = 20 * tau + 2.2 * (G * span + D * span * span / 4) + extra; let N = 512; while (N * dt < T && N <= NMAX) N *= 2;
+  if (N > NMAX) return { over: true, lam, fwhm: RNBX.labcalc ? RNBX.labcalc.pulseWidth(tau, g) : NaN };
+  const re = new Float64Array(N), im = new Float64Array(N), f = shape0(pu.shape, tau), h = N / 2, dw = 2 * PI / (N * dt);
+  // stored from t = 0 on, negative times in the upper half
+  for (let i = 0; i < N; i++) re[i] = f((i < h ? i : i - N) * dt);
+  let spec = false, wc = 2 * PI * C / pu.lam, clip = 1, walk = 1;
+  const toW = () => { if (!spec) { fft(re, im, -1); spec = true; } }, toT = () => { if (spec) { fft(re, im, 1); for (let i = 0; i < N; i++) { re[i] /= N; im[i] /= N; } spec = false; } };
+  const each = fn => { for (let i = 0; i < N; i++) if (re[i] || im[i]) fn(i, (i < h ? i : i - N) * dw); };
+  const sum = () => { let s = 0; for (let i = 0; i < N; i++) s += re[i] * re[i] + im[i] * im[i]; return s; };
+  for (const e of pu.ch) {
+    if (e.k === 'mat' && !known(e.mat)) continue;
+    if (e.k === 'shg') {
+      toT(); let mx = 0; for (let i = 0; i < N; i++) mx = Math.max(mx, re[i] * re[i] + im[i] * im[i]);
+      for (let i = 0; i < N; i++) { let a = re[i], b = im[i]; const x = a, y = b; for (let m = 1; m < e.m; m++) { const t = a * x - b * y; b = a * y + b * x; a = t; } const n = Math.pow(mx || 1, -e.m / 2); re[i] = a * n; im[i] = b * n; }
+      wc *= e.m;
+      if (e.gvm && e.L) { toW(); const s0 = sum(); each((i, W) => { const x = W * e.gvm * e.L / 2, s = Math.abs(x) < 1e-9 ? 1 : Math.sin(x) / x; re[i] *= s; im[i] *= s; }); walk *= s0 > 0 ? sum() / s0 : 1; }
+      continue;
+    }
+    toW();
+    if (e.k === 'flt') {
+      const s0 = sum(), T0 = O.filterT(e.f, 2 * PI * C / wc) || 1;
+      each((i, W) => { const w = wc + W, a = w > 0 ? Math.sqrt(O.filterT(e.f, 2 * PI * C / w) / T0) : 0; re[i] *= a; im[i] *= a; }); clip *= s0 > 0 ? sum() / s0 : 1; continue;
+    }
+    let peak = 0; for (let i = 0; i < N; i++) peak = Math.max(peak, re[i] * re[i] + im[i] * im[i]);
+    const gl = e.k === 'mat' ? glass(e.mat, 2 * PI * C / wc) : null, k0 = gl ? kOf(e.mat, wc) : 0;
+    each((i, W) => {
+      if (re[i] * re[i] + im[i] * im[i] < peak * 1e-20) { re[i] = im[i] = 0; return; }
+      const w = wc + W, phi = gl ? (w > wc * 0.2 ? (kOf(e.mat, w) - k0 - gl.ng / C * W) * e.L * 1e6 : 0) : (e.gdd || 0) * W * W / 2 + (e.tod || 0) * W * W * W / 6;
+      const c = Math.cos(phi), s = -Math.sin(phi), a = re[i]; re[i] = a * c - im[i] * s; im[i] = a * s + im[i] * c;
+    });
+  }
+  toT();
+  const R = new Float64Array(N), J = new Float64Array(N); for (let i = 0; i < N; i++) { R[(i + h) % N] = re[i]; J[(i + h) % N] = im[i]; }
+  return { N, dt, re: R, im: J, lam: 2 * PI * C / wc, clip, walk };
+};
+
+/* full width at half maximum of sampled values: outermost half-maximum crossings */
+UF.fwhm = (x, y) => {
+  let m = 0, i0 = -1, i1 = -1; for (const v of y) m = Math.max(m, v); if (!(m > 0)) return 0;
+  for (let i = 0; i < y.length; i++) if (y[i] >= m / 2) { if (i0 < 0) i0 = i; i1 = i; }
+  const cut = (i, j) => (y[j] == null ? x[i] : x[i] + (x[j] - x[i]) * (y[i] - m / 2) / (y[i] - y[j]));
+  return Math.abs(cut(i1, i1 + 1) - cut(i0, i0 - 1));
+};
+const spectrum = F => {
+  const { N, dt } = F, re = new Float64Array(N), im = new Float64Array(N), h = N / 2;
+  for (let i = 0; i < N; i++) { re[(i + h) % N] = F.re[i]; im[(i + h) % N] = F.im[i]; }
+  fft(re, im, -1); const w = new Float64Array(N), R = new Float64Array(N), J = new Float64Array(N), dw = 2 * PI / (N * dt);
+  for (let i = 0; i < N; i++) { const k = (i + h) % N; w[i] = (i - h) * dw; R[i] = re[k]; J[i] = im[k]; }
+  return { w, re: R, im: J, dw };
+};
+const abs2 = (r, j) => { const o = new Float64Array(r.length); for (let i = 0; i < o.length; i++) o[i] = r[i] * r[i] + j[i] * j[i]; return o; };
+/* part of an axis that holds the signal, resampled to n points */
+const view = (x, y, n = 401, pad = 0.6) => {
+  let m = 0, a = 0, b = y.length - 1; for (const v of y) m = Math.max(m, v);
+  while (a < b && y[a] < m * 1e-3) a++; while (b > a && y[b] < m * 1e-3) b--;
+  const p = Math.max(2 * (x[1] - x[0]), (x[b] - x[a]) * pad / 2), lo = Math.max(x[0], x[a] - p), hi = Math.min(x[x.length - 1], x[b] + p), dx = x[1] - x[0], X = [], Y = [];
+  for (let i = 0; i < n; i++) { const v = lo + (hi - lo) * i / (n - 1), f = U.clamp((v - x[0]) / dx, 0, y.length - 1.001), k = Math.floor(f); X.push(v); Y.push(y[k] + (y[k + 1] - y[k]) * (f - k)); }
+  return { x: X, y: Y };
+};
+const axis = F => Float64Array.from({ length: F.N }, (_, i) => (i - F.N / 2) * F.dt);
+
+/* everything about one pulse. pu: chain entry; P (mW), rep (MHz), w (1/e² radius, mm) are optional */
+UF.analyse = pu => {
+  const F = UF.field(pu), rep = pu.rep > 0 ? pu.rep : 80, sf = pu.shape === 'sech' ? 0.8813735870195429 * 2 / 1.7627471740390859 : 0.5 * Math.sqrt(PI / LN2);
+  if (F.over) { const E = (pu.P || 0) / rep, pk = E / (sf * F.fwhm) * 1e6; return { over: true, lam: F.lam, fwhm: F.fwhm, energy: E, peak: pk, peakI: pu.w > 0 ? 2 * pk / (PI * pu.w * pu.w * 0.01) : 0, fluence: pu.w > 0 ? 2 * E * 1e-6 / (PI * pu.w * pu.w * 0.01) : 0 }; }
+  const I = abs2(F.re, F.im), t = axis(F), s = spectrum(F), S = abs2(s.re, s.im); let Ip = 0, sI = 0; for (const v of I) { Ip = Math.max(Ip, v); sI += v; }
+  // spectrum against wavelength (per nm: dω/dλ = 2πc/λ²)
+  const wc = 2 * PI * C / F.lam, vw = view(s.w, S, 801, 0.4), lam = [], sl = []; for (let i = vw.x.length - 1; i >= 0; i--) { const w = wc + vw.x[i]; if (w <= 0) continue; const l = 2 * PI * C / w; lam.push(l); sl.push(vw.y[i] * w * w); }
+  const m = Math.max(...sl) || 1, dnu = UF.fwhm(s.w, S) / (2 * PI), fwhm = UF.fwhm(t, I);
+  // shortest pulse this spectrum allows: the same colours in step
+  const r = new Float64Array(F.N), j = new Float64Array(F.N); for (let i = 0; i < F.N; i++) r[(i + F.N / 2) % F.N] = Math.sqrt(S[i]);
+  fft(r, j, 1); const T0 = abs2(r, j), TL = new Float64Array(F.N); for (let i = 0; i < F.N; i++) TL[(i + F.N / 2) % F.N] = T0[i];
+  const E = (pu.P || 0) / rep * F.clip, teff = sI * F.dt / (Ip || 1), pk = E / teff * 1e6, vt = view(t, I);
+  return { F, lam: F.lam, fwhm, limit: UF.fwhm(t, TL), nm: UF.fwhm(lam, sl), thz: dnu * 1000, tbp: dnu * fwhm, teff, clip: F.clip, walk: F.walk,
+    energy: E, peak: pk, peakI: pu.w > 0 ? 2 * pk / (PI * pu.w * pu.w * 0.01) : 0, fluence: pu.w > 0 ? 2 * E * 1e-6 / (PI * pu.w * pu.w * 0.01) : 0,     // nJ, W, W/cm², mJ/cm²
+    time: { x: vt.x, y: vt.y.map(v => v / Ip) }, spec: { x: lam, y: sl.map(v => v / m) } };
+};
+
+/* ---------- correlations ---------- */
+/* ∫ a(t) b*(t − τ) dt for centred fields on the same grid, centred on τ = 0 */
+const correlate = (ar, ai, br, bi) => {
+  const N = ar.length, Ar = Float64Array.from(ar), Ai = Float64Array.from(ai), Br = Float64Array.from(br), Bi = Float64Array.from(bi); fft(Ar, Ai, -1); fft(Br, Bi, -1);
+  const r = new Float64Array(N), i = new Float64Array(N); for (let k = 0; k < N; k++) { r[k] = Ar[k] * Br[k] + Ai[k] * Bi[k]; i[k] = Ai[k] * Br[k] - Ar[k] * Bi[k]; }
+  fft(r, i, 1); const R = new Float64Array(N), J = new Float64Array(N), h = N / 2; for (let k = 0; k < N; k++) { R[(k + h) % N] = r[k] / N; J[(k + h) % N] = i[k] / N; } return { re: R, im: J };
+};
+/* two fields on one grid (the finer step, the longer window) */
+const together = (A, B) => {
+  const dt = Math.min(A.dt, B.dt), T = Math.max(A.N * A.dt, B.N * B.dt); let N = 512; while (N * dt < T && N < 4 * NMAX) N *= 2;
+  const put = F => { if (F.N === N && F.dt === dt) return F; const re = new Float64Array(N), im = new Float64Array(N); for (let i = 0; i < N; i++) { const x = (i - N / 2) * dt / F.dt + F.N / 2, k = Math.floor(x), f = x - k; if (k < 0 || k + 1 >= F.N) continue; re[i] = F.re[k] * (1 - f) + F.re[k + 1] * f; im[i] = F.im[k] * (1 - f) + F.im[k + 1] * f; } return { N, dt, re, im }; };
+  return [put(A), put(B)];
+};
+/* intensity cross-correlation ∫ I₁(t) I₂(t − τ) dt */
+UF.cross = (p1, p2) => {
+  const a = UF.field(p1), b = UF.field(p2); if (a.over || b.over) return null;
+  const [A, B] = together(a, b), z = new Float64Array(A.N), c = correlate(abs2(A.re, A.im), z, abs2(B.re, B.im), z).re, t = axis(A), v = view(t, c); let m = 0; for (const q of c) m = Math.max(m, q);
+  return { fwhm: UF.fwhm(t, c), x: v.x, y: v.y.map(q => q / m), at: tau => { const f = tau / A.dt + A.N / 2, k = Math.floor(f); return k < 0 || k + 1 >= A.N ? 0 : (c[k] + (c[k + 1] - c[k]) * (f - k)) / m; } };
+};
+UF.autocorr = pu => UF.cross(pu, pu);
+/* how much of the full fringe contrast two pulses give when one arrives dT (fs) after the other */
+UF.contrast = (p1, p2, dT) => {
+  const a = UF.field(p1), b = UF.field(p2); if (a.over || b.over || Math.abs(a.lam - b.lam) > 1e-6 * a.lam) return null;
+  const [A, B] = together(a, b), sa = spectrum(A), sb = spectrum(B); let r = 0, j = 0, x = 0, y = 0;
+  for (let i = 0; i < A.N; i++) { const pr = sa.re[i] * sb.re[i] + sa.im[i] * sb.im[i], pi = sa.im[i] * sb.re[i] - sa.re[i] * sb.im[i], c = Math.cos(sa.w[i] * dT), s = Math.sin(sa.w[i] * dT); r += pr * c - pi * s; j += pr * s + pi * c; x += sa.re[i] ** 2 + sa.im[i] ** 2; y += sb.re[i] ** 2 + sb.im[i] ** 2; }
+  // beyond half the window the sampled spectrum repeats: nothing is left there
+  return Math.abs(dT) > A.N * A.dt / 2 ? 0 : Math.hypot(r, j) / Math.sqrt(x * y || 1);
+};
+/* fringe-resolved (interferometric) second-order autocorrelation: 8 at the top, 1 far out */
+UF.interferometric = pu => {
+  const F = UF.field(pu); if (F.over) return null;
+  const { N, dt } = F, I = abs2(F.re, F.im), z = new Float64Array(N), Er = Float64Array.from(I, (v, i) => v * F.re[i]), Ei = Float64Array.from(I, (v, i) => v * F.im[i]), Qr = Float64Array.from(I, (v, i) => F.re[i] ** 2 - F.im[i] ** 2), Qi = Float64Array.from(I, (v, i) => 2 * F.re[i] * F.im[i]);
+  const G = correlate(I, z, I, z).re, A1 = correlate(Er, Ei, F.re, F.im), A2 = correlate(F.re, F.im, Er, Ei), B = correlate(Qr, Qi, Qr, Qi), n = 2 * I.reduce((s, v) => s + v * v, 0), w = 2 * PI * C / F.lam;
+  const v = view(axis(F), G, 3, 0.4), T = Math.max(Math.abs(v.x[0]), Math.abs(v.x[2])), per = F.lam / C, cyc = 2 * T / per, fine = cyc <= 320, M = fine ? Math.ceil(cyc * 16) : 500, x = [], y = [], up = [], lo = [];
+  for (let i = 0; i <= M; i++) {
+    const t = -T + 2 * T * i / M, f = U.clamp(t / dt + N / 2, 0, N - 1.001), k = Math.floor(f), q = f - k, at = a => a[k] + (a[k + 1] - a[k]) * q, g = at(G), ar = at(A1.re) + at(A2.re), ai = at(A1.im) + at(A2.im), br = at(B.re), bi = at(B.im);
+    x.push(t); up.push((n + 4 * g + 4 * Math.hypot(ar, ai) + 2 * Math.hypot(br, bi)) / n); lo.push((n + 4 * g - 4 * Math.hypot(ar, ai) + 2 * Math.hypot(br, bi)) / n);
+    if (fine) y.push((n + 4 * g + 4 * (ar * Math.cos(w * t) - ai * Math.sin(w * t)) + 2 * (br * Math.cos(2 * w * t) - bi * Math.sin(2 * w * t))) / n);
+  }
+  return { x, y: fine ? y : null, up, lo };
+};
+/* second-harmonic FROG trace: rows = wavelength of the signal (short at the top), columns = delay */
+UF.frog = (pu, n = 128) => {
+  const F = UF.field(pu); if (F.over || F.N > 16384) return null;
+  const { N, dt } = F, I = abs2(F.re, F.im), z = new Float64Array(N), G = correlate(I, z, I, z).re, v = view(axis(F), G, 3, 0.2), T = Math.max(Math.abs(v.x[0]), Math.abs(v.x[2]));
+  const s = spectrum(F), Q = abs2(s.re, s.im), vw = view(s.w, Q, 3, 0.1), W = Math.min(PI / dt, 1.5 * Math.max(Math.abs(vw.x[0]), Math.abs(vw.x[2]))), dw = 2 * PI / (N * dt), out = new Float64Array(n * n);
+  let m = 0; const re = new Float64Array(N), im = new Float64Array(N);
+  for (let c = 0; c < n; c++) {
+    const k = Math.round((-T + 2 * T * c / (n - 1)) / dt);
+    for (let i = 0; i < N; i++) { const j = i - k; if (j < 0 || j >= N) { re[i] = im[i] = 0; } else { re[i] = F.re[i] * F.re[j] - F.im[i] * F.im[j]; im[i] = F.re[i] * F.im[j] + F.im[i] * F.re[j]; } }
+    fft(re, im, -1);
+    for (let r = 0; r < n; r++) { const f = (W - 2 * W * r / (n - 1)) / dw, a = Math.floor(f), q = f - a, p = i => { const l = ((i % N) + N) % N; return re[l] * re[l] + im[l] * im[l]; }, val = p(a) * (1 - q) + p(a + 1) * q; out[r * n + c] = val; m = Math.max(m, val); }
+  }
+  const wc = 4 * PI * C / F.lam; for (let i = 0; i < out.length; i++) out[i] /= m || 1;
+  return { n, I: out, T, lam: [2 * PI * C / (wc + W), 2 * PI * C / (wc - W)] };
+};
+
+/* ---------- frequency doubling of a focused beam ----------
+   Boyd–Kleinman focusing factor h at the best phase matching (no walk-off angle):
+   xi = L/b (b: confocal length in the crystal), mu: focus position, 0 = middle, ±1 = faces */
+const hcache = new Map();
+UF.focusFactor = (xi, mu = 0) => {
+  xi = U.clamp(xi, 1e-6, 1e4); const key = xi.toPrecision(5) + '|' + mu.toFixed(3); if (hcache.has(key)) return hcache.get(key);
+  const a = -xi * (1 + mu), b = xi * (1 - mu), ua = Math.atan(a), ub = Math.atan(b), n = 600;
+  // ∫ e^(iστ)/(1 + iτ) dτ with τ = tan u
+  const H = s => { let r = 0, j = 0; for (let i = 0; i <= n; i++) { const u = ua + (ub - ua) * i / n, t = Math.tan(u), w = (i === 0 || i === n ? 1 : i % 2 ? 4 : 2), c = Math.cos(s * t), q = Math.sin(s * t); r += w * (c + t * q); j += w * (q - t * c); } const k = (ub - ua) / n / 3; return (r * r + j * j) * k * k / (4 * xi); };
+  let best = 0, bs = 0; for (let i = 0; i <= 60; i++) { const s = 1.5 * i / 60, v = H(s); if (v > best) { best = v; bs = s; } }
+  for (let d = 0.02; d > 1e-4; d /= 2) for (const s of [bs - d, bs + d]) { const v = H(s); if (v > best) { best = v; bs = s; } }
+  if (hcache.size > 300) hcache.clear(); hcache.set(key, best); return best;
+};
+/* share of the pulse energy that is doubled. P mW; q: complex beam parameter (mm, air) at the middle of the crystal, or w (mm);
+   c: { L (mm), deff (pm/V), n, gvm (fs/mm) } */
+UF.shg = ({ P, lam, q, w, pu, c }) => {
+  const zR = q ? Math.max(1e-6, q.im) : PI * w * w / (lam * 1e-6), L = Math.max(1e-6, c.L), xi = L / (2 * c.n * zR), mu = q ? U.clamp(-q.re * c.n / (L / 2), -50, 50) : 0;
+  const h = UF.focusFactor(xi, mu), l = lam * 1e-9, d = c.deff * 1e-12, g = 16 * PI * PI * d * d * L * 1e-3 * h / (8.8541878128e-12 * 299792458 * c.n * c.n * l * l * l);        // per watt
+  const conv = p => { const x = Math.tanh(Math.sqrt(g * p)); return x * x; };
+  if (!pu) return { eff: conv(P * 1e-3), perW: g, h, xi };
+  const a = UF.analyse(pu); if (a.over) return { eff: conv((P / (pu.rep > 0 ? pu.rep : 80)) / a.fwhm * 1e6 * 0.94), perW: g, h, xi };
+  const pk = UF.analyse(Object.assign({}, pu, { P })).peak, y = a.time.y; let s = 0, e = 0; y.forEach(v => { s += v; e += v * conv(pk * v); });
+  const walk = UF.field(Object.assign({}, pu, { ch: pu.ch.concat([{ k: 'shg', m: 2, L, gvm: c.gvm }]) })).walk;
+  return { eff: s > 0 ? e / s * (walk == null ? 1 : walk) : 0, perW: g, h, xi, peak: pk, walk };
+};
+
+/* ---------- from the drawing ---------- */
+const def = o => RNBX.lib.get(o.type) || {};
+UF.nameOf = o => { const t = o.label && o.label.text && RNBX.text ? RNBX.text.fill(o.label.text, o.props).replace(/[_^{}\\]/g, '').replace(/\s*\n\s*/g, ' ') : ''; return t || def(o).name || o.type; };
+/* pulses that reach a part, first come first; the same colour by the same way only once */
+UF.arrivals = (tr, id) => {
+  const seen = {}; (tr.pulsesAt[id] || []).forEach(a => { const k = a.key; if (!seen[k] || a.P > seen[k].P) seen[k] = a; });
+  return Object.values(seen).map(a => Object.assign({}, a, { t: UF.arrival(a) })).sort((a, b) => a.t - b.t);
+};
+UF.places = (doc, tr) => doc.objects.filter(o => !o.hidden && tr.pulsesAt[o.id] && tr.pulsesAt[o.id].length);
+
+/* parts in the chain whose dispersion can be set, and the setting that gives the highest peak at this point */
+UF.tunable = (doc, pu) => { const ids = []; for (const e of pu.ch) { if (e.k === 'shg') break; const o = e.id && doc.objects.find(q => q.id === e.id); if (e.k === 'poly' && o && 'gdd' in o.props && !ids.includes(e.id)) ids.push(e.id); } return ids; };
+UF.compress = (doc, pu, id) => {
+  const n = pu.ch.filter(e => e.id === id && e.k === 'poly').length, o = doc.objects.find(q => q.id === id); if (!n || !o) return null;
+  const now = +o.props.gdd || 0, peak = g => { const a = UF.analyse(Object.assign({}, pu, { P: 1, ch: pu.ch.map(e => (e.id === id && e.k === 'poly' ? Object.assign({}, e, { gdd: g }) : e)) })); return a.over ? 0 : a.peak; };
+  let c = now - UF.total(pu).gdd / n, w = 0.5 * pu.tau * pu.tau / n; const r = (Math.sqrt(5) - 1) / 2; let a = c - w, b = c + w, x = b - r * (b - a), y = a + r * (b - a), fx = peak(x), fy = peak(y);
+  for (let i = 0; i < 24; i++) { if (fx > fy) { b = y; y = x; fy = fx; x = b - r * (b - a); fx = peak(x); } else { a = x; x = y; fx = fy; y = a + r * (b - a); fy = peak(y); } }
+  const m = (a + b) / 2; c = peak(m) > peak(c) * (1 + 1e-6) ? m : c; return { gdd: Math.abs(c) > 100 ? Math.round(c) : U.round(c, 2), now, passes: n };
+};
+
+/* parts that can set the time between two pulses, and the shift that makes them meet */
+UF.delayParts = doc => doc.objects.filter(o => ['retro', 'mirror'].includes(o.type) && !o.hidden && !o.drawOnly);
+UF.timeZero = (doc, place, ka, kb, id) => {
+  const d = JSON.parse(JSON.stringify(doc)), o = d.objects.find(q => q.id === id); if (!o) return null;
+  const x0 = o.x, y0 = o.y, dir = U.dirToWorld(o, [1, 0]), sc = doc.style.scale || 10;
+  const gap = s => { o.x = x0 + dir[0] * s; o.y = y0 + dir[1] * s; const l = UF.arrivals(RNBX.trace(d), place), a = l.find(q => q.key === ka), b = l.find(q => q.key === kb); return a && b ? b.t - a.t : null; };
+  const g0 = gap(0); if (g0 == null) return null; let s = 0, g = g0; const e = 0.01, g1 = gap(e); if (g1 == null || Math.abs(g1 - g0) < 1) return { error: 'moves' }; let k = (g1 - g0) / e;
+  for (let i = 0; i < 12 && Math.abs(g) > 0.01; i++) { const s2 = s - g / k, h = gap(s2); if (h == null) return { error: 'lost', shift: s2 * sc }; if (Math.abs(s2 - s) > 1e-9) k = (h - g) / (s2 - s) || k; s = s2; g = h; }
+  return Math.abs(g) > 0.5 ? { error: 'lost', shift: s * sc } : { x: x0 + dir[0] * s, y: y0 + dir[1] * s, shift: s * sc, gap: g0, left: g };
+};
+
+/* ---------- live pulse analyser in the figure ---------- */
+UF.fmtT = fs => !Number.isFinite(fs) ? '–' : Math.abs(fs) < 0.005 ? '0 fs' : Math.abs(fs) >= 1e6 ? +(fs / 1e6).toPrecision(3) + ' ns' : Math.abs(fs) >= 1000 ? +(fs / 1000).toPrecision(3) + ' ps' : +fs.toPrecision(3) + ' fs';
+UF.screen = (tr, o) => {
+  const l = UF.arrivals(tr, o.id).sort((a, b) => b.P - a.P)[0]; if (!l) return { text: 'no pulse' };
+  const a = UF.analyse(l), show = o.props.show; if (a.over) return { text: UF.fmtT(a.fwhm) };
+  if (show === 'spectrum') return { x: a.spec.x, y: a.spec.y, text: +a.nm.toPrecision(3) + ' nm' };
+  if (show === 'ac') { const c = UF.autocorr(l); return { x: c.x, y: c.y, text: UF.fmtT(c.fwhm) }; }
+  if (show === 'iac') { const c = UF.interferometric(l); return { x: c.x, y: (c.y || c.up).map(v => v / 8), y2: c.y ? null : c.lo.map(v => v / 8), text: '8 : 1' }; }
+  if (show === 'frog') { const f = UF.frog(l, 96); return f ? { frog: f, text: '±' + UF.fmtT(f.T) } : { text: 'too long' }; }
+  return { x: a.time.x, y: a.time.y, text: UF.fmtT(a.fwhm) };
 };
 })();
 
@@ -6203,12 +6505,12 @@ function rays(p, lambdas, o = [0, 0]) {
     const W = (p.beamWidth || 0.7) / 2, dv = Math.tan(U.rad(p.divergence || 0));
     return lambdas.flatMap(l => Array.from({ length: N }, (_, i) => {
       const f = -1 + 2 * i / (N - 1), J = RNBX.optics.jones(p.pol, p.polAngle);
-      return { o: [o[0], o[1] + f * W], d: [1, f * dv], lambda: l, P: P / N, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P / N)) : null, w: 0, dw: 0, ray: true, pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, color: p.color || null };
+      return { o: [o[0], o[1] + f * W], d: [1, f * dv], lambda: l, P: P / N, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P / N)) : null, w: 0, dw: 0, ray: true, pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, shape: p.pulseShape, rep: +p.rep || 80, chirp: +p.chirp || 0, color: p.color || null };
     }));
   }
   return lambdas.map(l => {
     const J = RNBX.optics.jones(p.pol, p.polAngle);
-    return { o, d: [1, 0], lambda: l, P, M2: p.M2 || 1, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P)) : null, w: (p.beamWidth || 0.7) / 2, dw: Math.tan(U.rad(p.divergence || 0)), pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, color: p.color || null };
+    return { o, d: [1, 0], lambda: l, P, M2: p.M2 || 1, E: J ? RNBX.optics.scaleJ(J, Math.sqrt(P)) : null, w: (p.beamWidth || 0.7) / 2, dw: Math.tan(U.rad(p.divergence || 0)), pulsed: !!p.pulsed, tau: p.pulsed ? (+p.tau || 0) : 0, shape: p.pulseShape, rep: +p.rep || 80, chirp: +p.chirp || 0, color: p.color || null };
   });
 }
 
@@ -6328,12 +6630,15 @@ function laserSolid(p, bh) {
 lib.register({
   type: 'laser', name: 'Laser (CW)', abbr: 'Laser', category: 'Sources', labelTemplate: 'Laser {lambda} nm',
   keywords: 'laser source cw diode helium neon nd yag',
-  defaults: { lambda: 532, extra: '', power: 10, beamWidth: 0.7, divergence: 0, pol: 'H', polAngle: 0, pulsed: false, tau: 100, color: '', L: 16, H: 6, text: '', body: 'auto' },
+  defaults: { lambda: 532, extra: '', power: 10, beamWidth: 0.7, divergence: 0, pol: 'H', polAngle: 0, pulsed: false, tau: 100, pulseShape: 'gauss', rep: 80, chirp: 0, color: '', L: 16, H: 6, text: '', body: 'auto' },
   params: [
     { key: 'lambda', label: 'Wavelength', type: 'wavelength', unit: 'nm', min: 150, max: 12000, step: 1 },
     { key: 'extra', label: 'Extra lines (nm, comma-separated)', type: 'text', placeholder: 'e.g. 1064' },
     { key: 'pulsed', label: 'Pulsed (animates as pulses)', type: 'bool' },
-    { key: 'tau', label: 'Pulse duration (FWHM, 0 = not tracked)', type: 'number', unit: 'fs', min: 0, max: 1e6, step: 1, show: p => p.pulsed, hint: 'transform-limited Gaussian pulse; detectors report its width after the GDD of the glass it crossed' },
+    { key: 'tau', label: 'Pulse duration (FWHM, 0 = not tracked)', type: 'number', unit: 'fs', min: 0, max: 1e6, step: 1, show: p => p.pulsed, hint: 'as short as its spectrum allows; detectors and Lab ▸ Ultrafast pulses show it after the glass, mirrors and filters it met' },
+    { key: 'pulseShape', label: 'Pulse shape', type: 'select', options: [['gauss', 'Gaussian'], ['sech', 'sech²']], show: p => p.pulsed },
+    { key: 'rep', label: 'Repetition rate', type: 'number', unit: 'MHz', min: 1e-6, max: 1e5, step: 1, show: p => p.pulsed, hint: 'power divided by this is the pulse energy' },
+    { key: 'chirp', label: 'Chirp at the laser exit (GDD)', type: 'number', unit: 'fs²', min: -1e7, max: 1e7, step: 10, show: p => p.pulsed },
     ...polParams, ...beamParams,
     { key: 'L', label: 'Body length', type: 'number', unit: 'mm', min: 4, max: 60, step: 0.5 },
     { key: 'H', label: 'Body height', type: 'number', unit: 'mm', min: 2, max: 30, step: 0.5 },
@@ -6795,10 +7100,11 @@ lib.register({
 
 lib.register({
   type: 'objective', name: 'Microscope objective', abbr: 'OBJ', category: 'Lenses & objectives', keywords: 'objective microscope na immersion confocal focusing',
-  defaults: { fd: 3, L: 9, D1: 6, D2: 3, mag: '50×', band: 'auto', f: 0 },
+  defaults: { fd: 3, L: 9, D1: 6, D2: 3, mag: '50×', band: 'auto', f: 0, gdd: 0 },
   params: [
     { key: 'fd', label: 'Working distance (drawn)', type: 'number', unit: 'mm', min: 0.2, max: 40, step: 0.1, hint: 'Distance from the nose to the focus on the page' },
     { key: 'mag', label: 'Magnification (engraved)', type: 'text' },
+    { key: 'gdd', label: 'GDD of the glass inside', type: 'number', unit: 'fs²', min: -1e5, max: 1e5, step: 50, hint: 'stretches ultrashort pulses; the maker states it, often 1000 to 3000 fs² at 800 nm' },
     { key: 'L', label: 'Barrel length', type: 'number', unit: 'mm', min: 3, max: 30, step: 0.5 },
     { key: 'D1', label: 'Back diameter', type: 'number', unit: 'mm', min: 2, max: 20, step: 0.5 },
     { key: 'D2', label: 'Nose diameter', type: 'number', unit: 'mm', min: 1, max: 20, step: 0.5 },
@@ -6823,11 +7129,11 @@ lib.register({
   // An upright (vertical) objective keeps a single lens at the nose.
   optics: (p, obj, doc) => {
     const sc = doc ? doc.style.scale : 10, fd = p.fd || 3;
-    if (obj && RNBX.isVertical(obj)) return [{ kind: 'lens', a: [p.L / 2, -p.D1 / 2], b: [p.L / 2, p.D1 / 2], f: fd * sc }];
+    if (obj && RNBX.isVertical(obj)) return [{ kind: 'lens', a: [p.L / 2, -p.D1 / 2], b: [p.L / 2, p.D1 / 2], f: fd * sc, gdd: +p.gdd || 0 }];
     const back = -p.L / 2, k = (obj && obj.scale) || 1;
     return [
       { kind: 'aperture', a: [back, -p.D1 / 2], b: [back, p.D1 / 2], r: p.D1 / 2 * 0.92 * k },
-      { kind: 'lens', a: [back + 0.05, -p.D1 / 2], b: [back + 0.05, p.D1 / 2], f: ((p.L / 2 - back - 0.05) * k + fd) * sc },
+      { kind: 'lens', a: [back + 0.05, -p.D1 / 2], b: [back + 0.05, p.D1 / 2], f: ((p.L / 2 - back - 0.05) * k + fd) * sc, gdd: +p.gdd || 0 },
     ];
   },
   solid: (p, bh) => [
@@ -7145,9 +7451,14 @@ boxDevice('eom', 'Electro-optic modulator', 'EOM', 'Modulators & nonlinear', {
 });
 boxDevice('crystal', 'Nonlinear crystal', 'BBO', 'Modulators & nonlinear', {
   keywords: 'nonlinear crystal shg bbo lbo ktp ppln harmonic generation frequency doubling',
-  defaults: { L: 5, H: 5, eff: 0.3, harmonic: 2 },
+  defaults: { L: 5, H: 5, eff: 0.3, harmonic: 2, effMode: 'set', thick: 1, deff: 2, nc: 1.66, gvm: 194 },
   params: [{ key: 'harmonic', label: 'Harmonic order', type: 'select', options: [[2, 'Second (SHG, λ/2)'], [3, 'Third (THG, λ/3)']] },
-    { key: 'eff', label: 'Conversion efficiency', type: 'range', min: 0, max: 1, step: 0.01 }],
+    { key: 'effMode', label: 'Efficiency', type: 'select', options: [['set', 'Set by hand'], ['calc', 'Calculated from pulse and focus']], show: p => +p.harmonic === 2, hint: 'phase matched, second harmonic only; the preset numbers are for BBO at 800 nm' },
+    { key: 'eff', label: 'Conversion efficiency', type: 'range', min: 0, max: 1, step: 0.01, show: p => p.effMode !== 'calc' || +p.harmonic !== 2 },
+    { key: 'thick', label: 'Crystal thickness (real)', type: 'number', unit: 'mm', min: 0.001, max: 100, step: 0.1, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'deff', label: 'Nonlinear coefficient d_eff', type: 'number', unit: 'pm/V', min: 0.001, max: 200, step: 0.1, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'nc', label: 'Refractive index', type: 'number', min: 1, max: 5, step: 0.01, show: p => p.effMode === 'calc' && +p.harmonic === 2 },
+    { key: 'gvm', label: 'Group delay between the colours', type: 'number', unit: 'fs/mm', min: -5000, max: 5000, step: 1, show: p => p.effMode === 'calc' && +p.harmonic === 2, hint: 'BBO, 800 → 400 nm: 194 fs/mm' }],
   variants: [{ name: 'PPLN crystal', abbr: 'PPLN', props: { L: 12, H: 3 }, keywords: 'ppln periodically poled' }],
   mat3d: 'crystal',
   draw(p, S) {
@@ -7155,7 +7466,7 @@ boxDevice('crystal', 'Nonlinear crystal', 'BBO', 'Modulators & nonlinear', {
     for (let x = -p.L / 2 + 0.9; x < p.L / 2; x += 0.9) s += H.line(S, x, -p.H / 2, x - 0.6, p.H / 2, '', 0.35, '#b56f93');
     return s + H.sheen(S, -p.L / 2, -p.H / 2, p.L, p.H * 0.4);
   },
-  optics: p => [{ kind: 'shg', a: [0, -p.H / 2], b: [0, p.H / 2], eff: p.eff, harmonic: Number(p.harmonic) }],
+  optics: p => [{ kind: 'shg', a: [0, -p.H / 2], b: [0, p.H / 2], eff: p.eff, harmonic: Number(p.harmonic), calc: p.effMode === 'calc' ? { L: +p.thick || 1, deff: +p.deff || 0, n: +p.nc || 1.66, gvm: +p.gvm || 0 } : null }],
 });
 boxDevice('spdc', 'Photon-pair crystal (SPDC)', 'SPDC', 'Modulators & nonlinear', {
   keywords: 'spdc parametric down conversion photon pair entangled entanglement bell quantum optics signal idler heralded single photon bbo ppktp hong ou mandel',
@@ -7379,6 +7690,27 @@ det('powermeter', 'Power meter', 'PM', {
   optics: p => H.boxAbsorb(-p.t / 2, -p.d / 2, p.t / 2, p.d / 2),
   solid: (p, bh) => [{ kind: 'cyl', x: [-p.t / 2, p.t / 2], r: [p.d / 2, p.d / 2], mat: 'black' }],
   mount: true,
+});
+
+/* pulse analyser: its screen shows the pulse that arrives (render fills S.pulses) */
+const SHOW = [['pulse', 'Pulse (intensity against time)'], ['spectrum', 'Spectrum'], ['ac', 'Autocorrelation'], ['iac', 'Interferometric autocorrelation'], ['frog', 'FROG trace (second harmonic)']];
+det('pulsemeter', 'Pulse analyser (live)', 'PA', {
+  keywords: 'pulse analyser autocorrelator frog spider femtosecond ultrafast ultrashort duration spectrum chirp',
+  defaults: { L: 26, H: 18, show: 'pulse' },
+  params: [{ key: 'show', label: 'Screen shows', type: 'select', options: SHOW }, { key: 'L', label: 'Length', type: 'number', unit: 'mm', min: 10, max: 80, step: 0.5 }, { key: 'H', label: 'Height', type: 'number', unit: 'mm', min: 8, max: 60, step: 0.5 }],
+  hint: 'Give the laser a pulse duration. The screen follows every change in the setup.',
+  labelPos: [0, 12],
+  bbox: p => [-p.L / 2, -p.H / 2, p.L / 2, p.H / 2],
+  draw(p, S, obj) {
+    const L = p.L, h = p.H, x0 = -L / 2 + L * 0.08, y0 = -h / 2 + h * 0.08, w = L * 0.86, sh = h * 0.7, r = S.pulses && obj && S.pulses[obj.id], fs = Math.min(h * 0.13, w * 0.12);
+    let s = H.rect(S, -L / 2, -h / 2, L, h, S.shaded ? '#e4e8ed' : '#ffffff', 'rx="0.7"') + `<rect x="${n(-L / 2 - 0.5)}" y="-1.1" width="0.9" height="2.2" fill="${S.fill('black')}"/><rect x="${n(x0)}" y="${n(y0)}" width="${n(w)}" height="${n(sh)}" rx="0.4" fill="#0e1216"/>`;
+    if (r && r.frog && r.url) s += `<image x="${n(x0 + 0.4)}" y="${n(y0 + 0.4)}" width="${n(w - 0.8)}" height="${n(sh - 0.8)}" preserveAspectRatio="none" href="${r.url}" xlink:href="${r.url}"/>`;
+    const line = y => { const a = r.x[0], b = r.x[r.x.length - 1], N = r.x.length, st = Math.max(1, Math.floor(N / 900)); let d = ''; for (let i = 0; i < N; i += st) d += (d ? ' L ' : 'M ') + (x0 + 0.5 + (w - 1) * (r.x[i] - a) / (b - a)).toFixed(3) + ' ' + (y0 + sh - 0.6 - (sh - 1.4) * y[i]).toFixed(3); return `<path d="${d}" fill="none" stroke="#7fe0a8" stroke-width="${n(Math.min(0.35, h * 0.018))}" stroke-linejoin="round"/>`; };
+    if (r && r.x) s += line(r.y) + (r.y2 ? line(r.y2) : '');
+    return s + `<text x="${n(x0)}" y="${n(h / 2 - h * 0.075)}" font-family="monospace" font-weight="700" font-size="${n(fs)}" fill="${S.shaded ? '#2b2f36' : S.ink}">${r ? r.text : 'pulse'}</text>`;
+  },
+  optics: p => [{ kind: 'absorb', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2] }],
+  solid: (p, bh) => [{ kind: 'box', x: [-p.L / 2, p.L / 2], y: [-p.H / 2, p.H / 2], z: [bh - 5, bh + 5], mat: 'body' }],
 });
 
 det('beamdump', 'Beam dump / block', 'BD', {
@@ -7744,8 +8076,9 @@ lib.register({
 lib.register({
   type: 'compressor', name: 'Pulse compressor (GDD)', abbr: 'PC', category: 'Modulators & nonlinear',
   keywords: 'pulse compressor stretcher prism pair grating pair treacy gdd dispersion chirp ultrafast femtosecond cpa',
-  defaults: { gdd: -1000, look: 'prisms', L: 18, H: 7 },
+  defaults: { gdd: -1000, tod: 0, look: 'prisms', L: 18, H: 7 },
   params: [{ key: 'gdd', label: 'Group-delay dispersion', type: 'number', unit: 'fs²', min: -1e7, max: 1e7, step: 10, hint: 'negative compresses pulses chirped by glass; positive stretches them' },
+    { key: 'tod', label: 'Third-order dispersion', type: 'number', unit: 'fs³', min: -1e9, max: 1e9, step: 10 },
     { key: 'look', label: 'Inside', type: 'select', options: [['prisms', 'Prism pair'], ['gratings', 'Grating pair (Treacy)'], ['box', 'Plain box']] },
     { key: 'L', label: 'Length', type: 'number', unit: 'mm', min: 6, max: 80, step: 0.5 }, { key: 'H', label: 'Height', type: 'number', unit: 'mm', min: 3, max: 40, step: 0.5 }],
   variants: [{ name: 'Pulse stretcher (positive GDD)', props: { gdd: 20000, look: 'gratings' }, keywords: 'stretcher chirped pulse amplification cpa' }],
@@ -7763,7 +8096,7 @@ lib.register({
     }
     return s;
   },
-  optics: p => [{ kind: 'pass', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2], gdd: +p.gdd || 0 }],
+  optics: p => [{ kind: 'pass', a: [-p.L / 2, -p.H / 2], b: [-p.L / 2, p.H / 2], gdd: +p.gdd || 0, tod: +p.tod || 0 }],
   solid: (p, bh) => [{ kind: 'box', x: [-p.L / 2, p.L / 2], y: [-p.H / 2, p.H / 2], z: [bh - p.H / 2, bh + p.H / 2], mat: 'body' }],
 });
 
@@ -16117,6 +16450,8 @@ R.build = (srcDoc, opt = {}) => {
   const I = !!opt.interactive;
   S.time = time; S.live = I;   // panels that follow the animation (sensorgram)
   const objs = doc.objects.filter(o => !o.hidden && lib.get(o.type));
+  // live pulse analysers: what arrives at each
+  if (RNBX.ultrafast) objs.filter(o => o.type === 'pulsemeter').forEach(o => { const r = RNBX.ultrafast.screen(trace, o); if (r.frog && RNBX.sensor) r.url = RNBX.sensor.mapUrl(r.frog.I, r.frog.n); (S.pulses = S.pulses || {})[o.id] = r; });
   // live coincidence counters: what they read in this setup
   if (RNBX.quantum) objs.filter(o => o.type === 'coinc').forEach(o => { (S.counts = S.counts || {})[o.id] = RNBX.quantum.readout(doc, o); });
 
@@ -16342,6 +16677,8 @@ SN.waveUrl = (r, { map = 'beam', log = false, colour } = {}) => {
   } else SN.paint(im, N, N, i => tone(r.I[i], r.peak), map, r.colours && r.colours[0] ? colour(r.colours[0]) : '#ff3030');
   ctx.putImageData(im, 0, 0); return cv.toDataURL('image/png');
 };
+/* a square map of values 0 to 1 as a picture */
+SN.mapUrl = (v, n, map = 'viridis') => { if (typeof document === 'undefined') return ''; const cv = document.createElement('canvas'); cv.width = cv.height = n; const c = cv.getContext('2d'), im = c.createImageData(n, n); SN.paint(im, n, n, i => v[i], map, '#ffffff'); c.putImageData(im, 0, 0); return cv.toDataURL('image/png'); };
 SN.wave = (doc, trace, o) => {
   const WO = RNBX.waveoptics, plan = WO.paths(doc, trace, o.id), p = o.props; if (!plan.paths.length) return null;
   const colour = c => lib.colorOf(doc, c.lambda, c.color), tidy = (k, v) => typeof v === 'number' ? +v.toPrecision(9) : v, turn = plan.paths.map(q => Object.assign({}, q, { ph: U.round((q.ph - plan.paths[0].ph) % (2 * Math.PI), 3) }));
@@ -19515,7 +19852,7 @@ T.list.push({
     const m3 = mk('mirror', 72, 60, ang(L, DN), {}, 'M3', [-7, 0]);
     const m4 = mk('mirror', 72, 80, ang(DN, R), {}, 'M4', [-7, 2]);
     const l2 = mk('lens', 128, 80, 0, { f: 220 }, 'L2', [0, 7]);
-    const smp = mk('sample', 150, 80, 0, { look: 'slide', T: 1, w: 1, h: 9 }, 'Sample', [8, -5]);
+    const smp = mk('sample', 150, 80, 45, { look: 'slide', T: 1, w: 1, h: 9 }, 'Sample', [8, -5]);
     const pd = mk('pd', 172, 80, 0, {}, 'PD', [0, 6]);
     const bd = mk('beamdump', 150, 93, 90, {});
     const lock = mk('instrument', 172, 45, 0, { text: 'Lock-in', icon: 'meter', w: 15, h: 9 });
@@ -19888,6 +20225,28 @@ T.list.push({
   },
 });
 
+/* ---------- ultrafast pulses ---------- */
+T.list.push({
+  id: 'autocorr', name: 'Interferometric autocorrelator', desc: 'Two copies of a 30 fs pulse meet in a doubling crystal; Lab ▸ Ultrafast pulses shows the fringes, the width and the time zero of the delay arm',
+  build() {
+    const d = base('nature-2', 150, 92, 'Autocorrelator', { beamWidth: 0.8, beamModel: 'gaussian' }), x = 56, y = 48;
+    d.objects.push(mk('laser', 20, y, 0, { lambda: 800, pulsed: true, tau: 30, power: 100, text: 'fs', L: 20, H: 8 }, '800 nm, 30 fs', [0, 8]), mk('bscube', x, y, 0, {}, 'BS', [-6, 6]),
+      mk('mirror', x, 20, -90, {}, 'M1', [0, -5]), mk('stage', x + 30, y, 0, { L: 14, W: 12 }), mk('mirror', x + 28.01, y, 0, {}, 'M2 (delay)', [0, -9]),
+      mk('lens', x, 60, 90, { f: 50, d: 8 }, 'L', [7, 0]), mk('crystal', x, 65, 90, { L: 3, H: 5, effMode: 'calc', thick: 0.1 }, 'BBO', [8, 1]), mk('filter', x, 73, 90, { mode: 'shortpass', edge: 600, d: 7 }, 'SP', [7, 0]), mk('pmt', x, 84, 90, {}, 'PMT', [10, 0]));
+    return d;
+  },
+});
+T.list.push({
+  id: 'dispersion', name: 'Dispersion compensation', desc: 'Glass and an objective stretch a 25 fs pulse; a prism compressor makes it short again at the sample. Live pulse analysers show both',
+  build() {
+    const d = base('nature-2', 178, 86, 'Dispersion compensation', { beamWidth: 0.8 }), y = 52;
+    d.objects.push(mk('laser', 16, y, 0, { lambda: 800, pulsed: true, tau: 25, power: 100, text: 'fs', L: 20, H: 8 }, '800 nm, 25 fs', [0, 8]), mk('compressor', 48, y, 0, { gdd: -1200 }, 'Prism compressor', [0, 7]),
+      mk('bsplate', 72, y, 45, { R: 0.1 }, 'BS', [5, 5]), mk('window', 92, y, 0, { t: 1, mat: 'N-BK7' }, '10 mm glass', [0, 8]), mk('objective', 112, y, 0, { gdd: 750 }, 'Objective', [0, 8]));
+    const o = d.objects, pa = mk('pulsemeter', 72, 22, -90, {}, 'before the glass', [21, 0]), pb = mk('pulsemeter', 154, y, 0, {}, 'at the sample', [0, 12.5]);
+    o.push(pa, pb); return d;
+  },
+});
+
 /* ---------- quantum optics: photon pairs ---------- */
 const polar = (x, y, a, r) => [U.round(x + r * Math.cos(U.rad(a)), 4), U.round(y + r * Math.sin(U.rad(a)), 4)];
 T.list.push({
@@ -19936,7 +20295,7 @@ T.GROUPS = [
   ['Quantum optics', ['hom', 'bell', 'heralded']],
   ['Microscopy & imaging', ['epifluor', 'confocal', 'lightsheet', 'raman', 'tower', 'fourf', 'aberration']],
   ['Spectroscopy & sensing', ['spectro', 'uvvis', 'darkfield', 'ftir', 'spr', 'ramanprobe', 'biosensor']],
-  ['Lasers & ultrafast', ['pumpprobe', 'gaussian', 'expander', 'ga-shg']],
+  ['Lasers & ultrafast', ['autocorr', 'dispersion', 'pumpprobe', 'gaussian', 'expander', 'ga-shg']],
   ['Devices & photonics', ['ring', 'absorber']],
   ['Lab & chemistry', ['nanoprep', 'lockinbench', 'evaporator']],
   ['Results figures', ['results']],
@@ -21525,6 +21884,8 @@ function readout(obj) {
     if (ok.length > 2 || ok.some(k => !/^[RT]0$/.test(k))) html += 'Diffraction orders: ' + ok.sort().map(k => `${k[0] === 'R' ? 'reflected' : 'transmitted'} m = ${k.slice(1)} ${pc(ord[k], tot.in)}`).join(' · ');
     return el('div', { class: 'readout', html });
   }
+  { const D = tr.doubling && tr.doubling[obj.id], sg = v => String(+v.toPrecision(3));
+    if (D) return el('div', { class: 'readout', html: `Doubles <b>${sg(D.eff * 100)} %</b> of the light${D.peak ? ` · peak power ${sg(D.peak / 1000)} kW` : ''}<br>Focusing L/b = ${sg(D.xi)}, factor h = ${sg(D.h)} (best 1.068 at 2.84)${D.walk != null ? `<br>Group-delay mismatch keeps ${sg(D.walk * 100)} %` : ''}` }); }
   if (h && h.pending && !h.stack) return el('div', { class: 'readout', text: 'Calculating the RCWA response of this 2D pattern in the background…' });
   if ((def.stack || def.grating) && def.optics && obj.props.traced !== false && !h) return el('div', { class: 'readout', text: 'No beam reaches this structure yet. Light that does is split into reflected, transmitted and absorbed parts, listed here per wavelength.' });
   if (h) {
@@ -21552,10 +21913,11 @@ function readout(obj) {
         html += `<br>${ell}<b>Polarisation</b>: ${U.esc(RNBX.optics.describePol(st))} · Stokes (S₁, S₂, S₃)/S₀ = (${st.s.map(v => U.fmt(v, 3)).join(', ')}) · degree of polarisation ${U.fmt(st.dop * 100, 1)} %`;
       } }
     if (h.w) html += `<br>Gaussian beam radius here: <b>${h.w >= 1 ? U.fmt(h.w, 3) + ' mm' : U.fmt(h.w * 1000, 1) + ' µm'}</b>`;
-    if (h.pulses && RNBX.labcalc) Object.values(h.pulses).forEach(pu => {
-      const t = RNBX.labcalc.pulseWidth(pu.tau0, pu.gdd);
-      html += `<br><b>Pulse</b> (${U.fmt(pu.lambda, 1)} nm): GDD ${U.fmt(pu.gdd, 4)} fs² · width <b>${U.fmt(t, 4)} fs</b> FWHM (from ${U.fmt(pu.tau0, 4)} fs, transform-limited Gaussian)`;
-    });
+    { const UF = RNBX.ultrafast, l = UF ? UF.arrivals(tr, obj.id) : [], sg = v => String(+v.toPrecision(3)), T = UF && UF.fmtT;
+      l.slice(0, 4).forEach((a, i) => { const r = UF.analyse(a), g = UF.total(a).gdd;
+        html += `<br><b>Pulse</b>${l.length > 1 ? ' ' + (i + 1) : ''} (${U.fmt(a.lambda, 1)} nm): <b>${T(r.fwhm)}</b> FWHM${r.limit ? ` (its spectrum allows ${T(r.limit)})` : ''} · GDD ${U.fmt(g, 4)} fs² · ${sg(r.energy)} nJ · peak power ${sg(r.peak / 1000)} kW${i ? ` · arrives ${T(a.t - l[0].t)} after pulse 1` : ''}`; });
+      if (l.length > 1 && h.interf && Math.abs(l[0].lambda - l[1].lambda) < 1e-6) { const c = UF.contrast(l[0], l[1], l[1].t - l[0].t); if (c != null && c < 0.95) html += `<br><span class="muted">The two pulses keep ${U.fmt(c * 100, 1)} % of the fringe contrast at this delay. The interference numbers here are for a continuous beam.</span>`; }
+      if (l.length) html += '<br><span class="muted">More in Lab ▸ Ultrafast pulses.</span>'; }
     return el('div', { class: 'readout', html });
   }
   if (def.category === 'Detectors') return el('div', { class: 'readout', text: 'No light reaches this detector.' });
@@ -26827,7 +27189,7 @@ E('cavity', { group: N0,
 E('compressor', { group: N0,
   one: 'A pulse compressor (a prism or grating pair) gives a short pulse negative group-delay dispersion, undoing the stretch from glass.',
   how: ['A femtosecond pulse contains a broad band of colours. In glass, red travels faster than blue (normal dispersion), so after a lens or crystal the pulse is <b>chirped</b> and longer. A pair of prisms or gratings sends the colours along different paths so that blue catches up: its <b>negative GDD</b> cancels the glass and recompresses the pulse. Run backwards with positive GDD, the same idea <b>stretches</b> pulses before an amplifier (chirped-pulse amplification).',
-    'In RNBeamX give a pulsed laser a duration: the GDD of the glass it crosses, of chirped mirrors and of this part adds up, and detectors report the pulse width.'],
+    'In RNBeamX give a pulsed laser a duration: the GDD of the glass it crosses, of chirped mirrors and of this part adds up, and detectors report the pulse width. <b>Lab ▸ Ultrafast pulses</b> finds the setting that gives the shortest pulse.'],
   math: [[`GDD = ${v('β')}<sub>2</sub> ${v('L')}`, 'material group-delay dispersion; N-BK7 at 800 nm: β₂ ≈ 45 fs²/mm'],
     [`${v('τ')} = ${v('τ')}<sub>0</sub> ${rt('1 + (4 ln2 · GDD / ' + v('τ') + '<sub>0</sub>²)²')}`, 'width of a transform-limited Gaussian pulse after a GDD']],
   demo: demo(130, 34, a => { a('laser', 14, 17, 0, { lambda: 800, pulsed: true, tau: 20 }, 'fs laser', [0, 6]); a('window', 44, 17, 0, { t: 2 }, 'Glass', [0, 7]); a('compressor', 78, 17, 0, { gdd: -893 }, 'Compressor', [0, 7]); a('pd', 116, 17, 0, {}, 'PD', [0, 6]); }),
@@ -26887,6 +27249,17 @@ E('fibersplit', { group: FB,
 
 /* ================= Detectors ================= */
 const D0 = 'Detectors';
+E('pulsemeter', { group: D0,
+  one: 'A pulse analyser measures light flashes far too short for any electronics, by letting the pulse measure itself.',
+  how: ['The fastest photodiodes respond in picoseconds; a femtosecond pulse is a thousand times shorter. An <b>autocorrelator</b> therefore splits the pulse in two, delays one copy by moving a mirror, and overlaps both in a frequency-doubling crystal. The doubled light is strong only while the copies overlap, so its width against delay gives the pulse length: 0.3 µm of path is 1 fs.',
+    'The width of an autocorrelation is not the width of the pulse. For a Gaussian it is 1.41 times longer, for a sech² pulse 1.54 times. A <b>FROG</b> trace also spreads the doubled light into its colours at every delay, which shows a <b>chirp</b>: colours that no longer arrive together.',
+    'A short pulse needs many colours. Glass delays blue more than red, so every lens and window stretches the pulse; a <b>compressor</b> with negative dispersion puts the colours back in step. In RNBeamX, give a pulsed laser a duration and place this part anywhere: its screen shows the pulse, spectrum, autocorrelation or FROG trace of the light that arrives. <b>Lab ▸ Ultrafast pulses</b> lists which part stretched it and finds the time zero of two pulses.'],
+  math: [[`Δ${v('ν')} ${v('τ')} ≥ 0.441`, 'Gaussian pulse: bandwidth times duration (0.315 for sech²)'],
+    [`${v('A')}(${v('T')}) = ∫ ${v('I')}(${v('t')}) ${v('I')}(${v('t')} − ${v('T')}) d${v('t')}`, 'intensity autocorrelation against delay T'],
+    [`${v('P')} ≈ 0.94 ${fr(v('E'), v('τ'))}`, 'peak power of a Gaussian pulse of energy E']],
+  numbers: ['10 mm of N-BK7 at 800 nm: 25 fs become about 55 fs, 100 fs stay about 101 fs', '10 nJ in 100 fs: 94 kW of peak power, from a laser of 0.8 W at 80 MHz'],
+  demo: () => RNBX.templates.list.find(t => t.id === 'dispersion').build(),
+  see: ['compressor', 'crystal', 'laser'] });
 E('coinc', { group: D0,
   one: 'A coincidence counter counts only when two detectors click at the same time, which picks the photon pairs out of the background.',
   how: ['Every single-photon detector also clicks by itself (<b>dark counts</b>) and loses some photons (its <b>efficiency</b> is below 100 %). Clicks that fall inside a short <b>coincidence window</b> are kept; the rest is ignored.',
@@ -28072,6 +28445,8 @@ DR.init = () => {
      reach a goal (the search itself is engine/optimise.js).
    - Wave optics: the light pattern at a detector, its cuts, phase and
      the map along the beam (the calculation is engine/waveoptics.js).
+   - Ultrafast: pulse, spectrum, correlations and FROG at any part, the
+     dispersion by part, time zero (the calculation is engine/ultrafast.js).
    - Quantum: singles and coincidences of photon pairs, scans, Bell test
      (the calculation is engine/quantum.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
@@ -28241,7 +28616,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['quant', 'Quantum'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['pulse', 'Ultrafast'], ['quant', 'Quantum'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -28431,6 +28806,72 @@ pane.wave = box => {
   run();
   return [put, live, csv];
 };
+/* ultrafast pulses: what arrives at a part, where its length comes from, what a pulse measurement would show, two pulses in time */
+pane.pulse = box => {
+  const UF = RNBX.ultrafast, T = UF.fmtT, sig = v => String(+(+v).toPrecision(3)), si = (v, u) => { const k = v >= 1e9 ? [1e9, 'G'] : v >= 1e6 ? [1e6, 'M'] : v >= 1e3 ? [1e3, 'k'] : [1, '']; return `${sig(v / k[0])} ${k[1]}${u}`; }, field = (t, c) => el('div', { class: 'field' }, el('label', {}, t), c);
+  const doc0 = S.doc, tr0 = RNBX.trace(doc0), places = UF.places(doc0, tr0);
+  if (!places.length) { box.append(note(doc0.objects.some(o => o.type === 'laser' && o.props.pulsed) ? 'No pulse reaches a part yet. Point the pulsed laser at something, and check that its pulse duration is not 0.' : 'Add a pulsed laser (library: Sources ▸ Pulsed / ultrafast laser) and give it a pulse duration. Templates to start from: Autocorrelator, Dispersion compensation, Pump–probe.')); return; }
+  const isEnd = o => ['pulsemeter', 'sample'].includes(o.type), n2 = o => UF.arrivals(tr0, o.id).length > 1;
+  const sel = el('select', { 'aria-label': 'Look at the pulse at' }, places.map(o => el('option', { value: o.id, text: nameOf(o) }))), start = places.find(o => S.selection.includes(o.id)) || places.find(o => ['crystal', 'sample'].includes(o.type) && n2(o)) || places.slice().reverse().find(isEnd) || places.slice().reverse().find(o => (lib.get(o.type) || {}).category === 'Detectors' && o.type !== 'beamdump') || places[places.length - 1]; sel.value = start.id;
+  const pul = el('select', { 'aria-label': 'Pulse' }), meas = el('select', { 'aria-label': 'Measurement' }, [['ac', 'Autocorrelation (intensity)'], ['iac', 'Interferometric autocorrelation'], ['frog', 'FROG trace (second harmonic)']].map(([v, t]) => el('option', { value: v, text: t })));
+  const out = el('div', { 'aria-live': 'polite' }), mOut = el('div'), two = el('div', { 'aria-live': 'polite' }); let arr = [], a = null, r = null, m = null;
+  const cur = () => arr.find(q => q.key === pul.value) || arr[0], line = (x, y, c, u, l) => el('div', { html: chart(x, [{ v: y, c }], u, l) }), tax = x => (Math.max(...x.map(Math.abs)) > 5000 ? [x.map(v => v / 1000), 'ps'] : [x, 'fs']);
+  const measure = () => {
+    mOut.innerHTML = ''; m = null; if (!r || r.over) return;
+    if (meas.value === 'frog') {
+      const f = UF.frog(a, 128); if (!f) { mOut.append(note('This pulse is stretched too far for a FROG trace.')); return; } const url = canvasUrl(128, 128, im => RNBX.sensor.paint(im, 128, 128, i => f.I[i], 'viridis', '#ffffff'));
+      mOut.append(el('div', { class: 'lt-pair' }, el('figure', {}, el('img', { src: url, class: 'lt-wave', alt: 'FROG trace: delay across, wavelength of the doubled light upwards' }), el('figcaption', { text: `Delay −${T(f.T)} to +${T(f.T)} across; ${U.fmt(f.lam[0], 1)} nm (top) to ${U.fmt(f.lam[1], 1)} nm (bottom)` })))); m = { url }; return;
+    }
+    if (meas.value === 'iac') {
+      const q = UF.interferometric(a), [x, u] = tax(q.x); mOut.append(el('div', { html: chart(x, q.y ? [{ v: q.y, c: '#d1242f' }] : [{ v: q.up, c: '#d1242f' }, { v: q.lo, c: '#5b8def' }], u, `Delay (${u})`) }), note(q.y ? 'Peak 8, background 1. Fringes that fade before the pulse ends are the sign of a chirp.' : 'Too many fringes to draw: these are the upper and lower envelopes. Peak 8, background 1.')); m = { x: q.x, ys: q.y ? [['Signal', q.y]] : [['Upper envelope', q.up], ['Lower envelope', q.lo]], xl: 'Delay (fs)', yl: 'Signal (background = 1)', name: 'Interferometric autocorrelation' }; return;
+    }
+    const q = UF.autocorr(a), [x, u] = tax(q.x); mOut.append(line(x, q.y, '#d1242f', u, `Delay (${u})`), note(`Width ${T(q.fwhm)}. Divided by 1.414 (assuming a Gaussian) that reads ${T(q.fwhm / Math.SQRT2)}, by 1.543 (sech²) ${T(q.fwhm / 1.543)}; the pulse is ${T(r.fwhm)}.`)); m = { x: q.x, ys: [['Autocorrelation', q.y]], xl: 'Delay (fs)', yl: 'Signal', name: 'Autocorrelation' };
+  };
+  const pair = () => {
+    two.innerHTML = ''; if (arr.length < 2) return;
+    const nm = (q, i) => `Pulse ${i + 1}, ${U.fmt(q.lambda, 1)} nm`, one = el('select', { 'aria-label': 'First pulse' }, arr.map((q, i) => el('option', { value: q.key, text: nm(q, i) }))), other = one.cloneNode(true); other.setAttribute('aria-label', 'Second pulse'); one.value = arr[0].key; other.value = arr[1].key;
+    const parts = UF.delayParts(S.doc), mv = el('select', { 'aria-label': 'Part that sets the delay' }, parts.map(o => el('option', { value: o.id, text: nameOf(o) }))), res = el('div'), msg = el('div'); { const rr = parts.find(o => o.type === 'retro' && arr.some(q => q.key.includes(o.id)) && !arr.every(q => q.key.includes(o.id))) || parts.find(o => o.type === 'retro') || parts.find(o => S.doc.objects.some(s => s.type === 'stage' && Math.hypot(s.x - o.x, s.y - o.y) < 6)); if (rr) mv.value = rr.id; }
+    const show = () => {
+      res.innerHTML = ''; const p = arr.find(q => q.key === one.value), q = arr.find(z => z.key === other.value); if (!p || !q || p === q) { res.append(note('Choose two different pulses.')); return; }
+      const dt = q.t - p.t, c = UF.cross(p, q), ct = UF.contrast(p, q, dt), rows = [['Second pulse arrives', `${T(Math.abs(dt))} ${dt >= 0 ? 'after' : 'before'} the first (${fmtLen(Math.abs(dt) * 299.792458e-6)} of path)`]];
+      if (c) rows.push(['Overlap now (1 = pulses on top of each other)', c.at(-dt).toFixed(3)], ['Cross-correlation width (time resolution)', T(c.fwhm)]); if (ct != null) rows.push(['Fringe contrast left at this delay', U.fmt(ct * 100, 1) + ' %']);
+      const near = Math.hypot((p.o || [0])[0] - (q.o || [0])[0], ((p.o || [0, 0])[1] || 0) - ((q.o || [0, 0])[1] || 0)); res.append(table(['', 'Value'], rows)); if (near > 0.3) res.append(note('The two beams meet the part at different places. Overlap in space matters as much as in time.'));
+      if (c) { const [x, u] = tax(c.x); res.append(line(x, c.y, '#d1242f', u, `Delay between the pulses (${u})`)); }
+    };
+    const zero = btn('Set time zero', () => {
+      msg.innerHTML = ''; const z = UF.timeZero(S.doc, sel.value, one.value, other.value, mv.value);
+      if (!z || z.error) { msg.append(note(z && z.error === 'lost' ? `Moving this part would need ${fmtLen(Math.abs(z.shift))} of travel, and a beam misses on the way. Make the arms more equal first, or move another part.` : 'Moving this part does not change the time between these two pulses. Choose a retroreflector or mirror that only one of them meets.')); return; }
+      const o = RNBX.getObj(mv.value); RNBX.history.checkpoint(); o.x = z.x; o.y = z.y; RNBX.changed(); load(); two.append(note(`Moved ${nameOf(o)} by ${fmtLen(Math.abs(z.shift))} (${U.fmt(Math.abs(z.shift) / (S.doc.style.scale || 10), 4)} mm in the drawing). The pulses now arrive together. Ctrl+Z undoes it.`));
+    });
+    one.onchange = other.onchange = show; two.append(el('h4', { text: 'Two pulses at this part' }), el('div', { class: 'lt-grid' }, field('First', one), field('Second', other), ...(parts.length ? [field('Move', mv)] : [])), ...(parts.length ? [el('div', { class: 'lt-foot' }, zero)] : []), msg, res); show();
+  };
+  const paint = () => {
+    out.innerHTML = ''; a = cur(); if (!a) { out.append(note('No pulse reaches this part.')); r = null; measure(); return; } r = UF.analyse(a); const tot = UF.total(a);
+    const rows = [['Duration (FWHM)', `${T(r.fwhm)}, from ${T(a.tau)} at the laser`]];
+    if (!r.over) rows.push(['Shortest this spectrum allows', T(r.limit)], ['Bandwidth (FWHM)', `${sig(r.nm)} nm, ${sig(r.thz)} THz`], ['Time–bandwidth product', r.tbp.toFixed(3) + (a.shape === 'sech' ? ' (sech² at best 0.315)' : ' (Gaussian at best 0.441)')]);
+    rows.push(['Pulse energy', r.energy >= 1000 ? sig(r.energy / 1000) + ' µJ' : r.energy >= 0.1 ? sig(r.energy) + ' nJ' : sig(r.energy * 1000) + ' pJ'], ['Peak power', si(r.peak, 'W')], [`Peak intensity (beam radius ${fmtLen(a.w)})`, si(r.peakI, 'W/cm²')], ['Peak fluence', r.fluence < 0.1 ? sig(r.fluence * 1000) + ' µJ/cm²' : sig(r.fluence) + ' mJ/cm²'], ['Time of flight from the laser', T(a.t)]);
+    out.append(table([`${U.fmt(r.lam, 1)} nm`, 'Value'], rows));
+    if (S.doc.style.beamModel !== 'gaussian') out.append(note('Intensity uses the drawn beam width. Switch the beams to the Gaussian model (Figure settings) for real focus sizes.'));
+    if (r.over) out.append(note('This pulse is stretched thousands of times. Its width comes from the formula for a Gaussian pulse; the plots are left out.'));
+    else { const [x, u] = tax(r.time.x); out.append(el('div', { class: 'lt-pair' }, line(x, r.time.y, '#d1242f', u, `Time (${u}), early on the left`), line(r.spec.x, r.spec.y, '#5b8def', 'nm', 'Wavelength (nm)'))); if (r.clip < 0.98) out.append(note(`A filter on the way is narrower than the spectrum and removes ${U.fmt((1 - r.clip) * 100, 1)} % of the energy. That also limits how short the pulse can be.`)); }
+    const by = []; UF.budget(a).forEach(b => { const w = b.id ? S.doc.objects.find(o => o.id === b.id) : null, e = by.find(q => q.id === b.id && q.k === b.k && q.lam === b.lam); if (e) { e.gdd += b.gdd; e.tod += b.tod; e.L += b.L; e.n++; } else by.push(Object.assign({ name: w ? nameOf(w) : '–', n: 1 }, b)); });
+    if (by.length) out.append(el('h4', { text: 'What changed the pulse' }), table(['Part', 'What', 'GDD', 'Third order'], by.map(b => [b.name + (b.n > 1 && b.k === 'poly' ? ` × ${b.n}` : ''), b.k === 'mat' ? `${fmtLen(b.L)} of ${(RNBX.optics.MATERIALS[b.mat] || {}).name || b.mat}` : b.k === 'shg' ? `harmonic ${b.m}: ${U.fmt(b.lam, 1)} → ${U.fmt(b.lam / b.m, 1)} nm` : b.k === 'flt' ? 'cuts the spectrum' : 'set dispersion', b.k === 'shg' || b.k === 'flt' ? '' : U.fmt(b.gdd, 1) + ' fs²', b.k === 'shg' || b.k === 'flt' ? '' : U.fmt(b.tod, 1) + ' fs³']).concat([['Sum' + (by.some(b => b.k === 'shg') ? ' before the crystal' : ''), '', U.fmt(tot.gdd, 1) + ' fs²', U.fmt(tot.tod, 1) + ' fs³']])));
+    const tun = UF.tunable(S.doc, a), foot = el('div', { class: 'lt-foot' });
+    tun.forEach(id => { const o = RNBX.getObj(id); foot.append(btn(`Shortest pulse with ${nameOf(o)}`, () => { const c = UF.compress(S.doc, a, id); if (!c) return; RNBX.history.checkpoint(); RNBX.getObj(id).props.gdd = c.gdd; RNBX.changed(); load(); out.append(note(`${nameOf(o)} set to ${c.gdd} fs²${c.passes > 1 ? ` per bounce (${c.passes} bounces)` : ''}, from ${c.now}. Ctrl+Z undoes it.`)); })); });
+    if (tun.length) out.append(foot); else if (tot.gdd > 50 && r.fwhm > 1.05 * r.limit) out.append(note(`A Pulse compressor (library: Modulators & nonlinear) set to about ${U.fmt(-tot.gdd, 0)} fs² would make this pulse short again.`));
+    measure();
+  };
+  const load = () => { const t = RNBX.trace(S.doc), keep = pul.value; arr = UF.arrivals(t, sel.value); pul.innerHTML = ''; arr.forEach((q, i) => pul.append(el('option', { value: q.key, text: `${i + 1}: ${U.fmt(q.lambda, 1)} nm, ${fmtP(q.P)}` }))); if (arr.some(q => q.key === keep)) pul.value = keep; pField.style.display = arr.length > 1 ? '' : 'none'; paint(); pair(); };
+  const pField = field('Pulse', pul); sel.onchange = load; pul.onchange = paint; meas.onchange = measure;
+  box.append(el('div', { class: 'lt-grid' }, field('Look at the pulse at', sel), pField), out, el('h4', { text: 'What a pulse measurement would show' }), el('div', { class: 'lt-grid' }, field('Measurement', meas)), mOut, two); load();
+  const put = btn('Put the measurement in the figure', () => {
+    if (!m) return; box.closest('.modal').querySelector('.modal-head .icon-btn').click();
+    if (m.url) { RNBX.history.checkpoint(); const im = RNBX.createObject('image', 0, 0), s = Math.min(36, S.doc.page.height * 0.4); Object.assign(im.props, { href: m.url, w: s, h: s, aspect: 1 }); im.x = S.doc.page.width - s / 2 - 2; im.y = s / 2 + 2; RNBX.addObject(im); }
+    else RNBX.arrange.addDataPanel({ series: m.ys.map(([n, y], i) => ({ name: n, x: m.x, y, color: ['#d1242f', '#5b8def'][i] })), xlabel: m.xl, ylabel: m.yl });
+    RNBX.toast('Added. It does not follow later changes; the Pulse analyser part does.', '', { label: 'Undo', fn: () => RNBX.history.undo() });
+  }), csv = btn('Download pulse (CSV)', () => { if (!r || r.over) return; const rows = [['Time (fs)', 'Intensity', '', 'Wavelength (nm)', 'Spectrum']], n = Math.max(r.time.x.length, r.spec.x.length), g = (x, d) => (x == null ? '' : U.round(x, d)); for (let i = 0; i < n; i++) rows.push([g(r.time.x[i], 3), g(r.time.y[i], 6), '', g(r.spec.x[i], 4), g(r.spec.y[i], 6)]); U.download(new Blob([LT.csv(rows)], { type: 'text/csv' }), 'pulse.csv'); });
+  return [put, csv];
+};
 /* quantum optics: photon pairs at two detectors, a scan of one setting, a Bell test */
 pane.quant = box => {
   const Q = RNBX.quantum, doc = S.doc, xs = Q.crystals(doc);
@@ -28594,7 +29035,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, quantum, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, ultrafast, quantum, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;
@@ -28797,6 +29238,7 @@ M.items = {
     { label: 'Beam path report…', action: () => RNBX.labtools.open('path') },
     { label: 'Optimise the setup…', icon: 'wand', action: () => RNBX.labtools.open('opt') },
     { label: 'Wave optics (diffraction, masks, fringes)…', action: () => RNBX.labtools.open('wave') },
+    { label: 'Ultrafast pulses (duration, dispersion, FROG, time zero)…', action: () => RNBX.labtools.open('pulse') },
     { label: 'Quantum optics (photon pairs, coincidences, Bell test)…', action: () => RNBX.labtools.open('quant') },
     { label: 'Tolerance analysis (Monte Carlo)…', action: () => RNBX.labtools.open('tol') },
     { label: 'Parts list (bill of materials)…', action: () => RNBX.labtools.open('bom') },

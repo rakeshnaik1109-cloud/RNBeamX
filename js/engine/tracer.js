@@ -237,14 +237,18 @@ RNBX.trace = function trace(doc, opt = {}) {
   const gauss = doc.style.beamModel === 'gaussian';
   const gMag = doc.style.gaussMag || 10;            // drawn width exaggeration
   const ghosts = doc.style.ghosts && doc.style.ghosts !== 'off' ? doc.style.ghosts : null;
-  const segments = [], hits = {}, fiberLight = {}, coupling = {}, pairs = {};
+  const segments = [], hits = {}, fiberLight = {}, coupling = {}, pairs = {}, pulsesAt = {}, doubling = {};
   let depol = 0;
   sources.forEach(s => { if (s.viaFiber) { const fl = fiberLight[s.viaFiber] = fiberLight[s.viaFiber] || {}; fl[s.lambda] = (fl[s.lambda] || 0) + (s.Pin || s.P); } });
 
   const startQ = (r, lamNm, M2) => O.qWaist(Math.max(1e-4, Math.abs(r.w || 0.35) * scale / gMag), lamNm * 1e-6, M2 || 1);
   const queue = sources.map(r => Object.assign({ s: 0, depth: 0, last: -1, inside: null, P0: r.P, z: 0, vz: 0, opl: 0, phx: 0, nmed: 1 }, r,
-    { q: gauss ? startQ(r, r.lambda, r.M2) : null, M2: r.M2 || 1 }));
+    { q: gauss ? startQ(r, r.lambda, r.M2) : null, M2: r.M2 || 1 }, r.tau > 0 ? { gdd: r.chirp || 0, pl0: { tau: r.tau, shape: r.shape || 'gauss', rep: r.rep || 80, lam: r.lambda }, pch: r.chirp ? [{ k: 'poly', gdd: r.chirp, tod: 0, id: r.src }] : [], rt: r.src } : {}));
   let guard = 0;
+  // pulses carry what they met on the way (pch), for engine/ultrafast.js; rt is their route, to tell two pulses of one colour apart
+  const chain = (ray, e) => (ray.pch ? { pch: ray.pch.concat([e]) } : {});
+  const arrive = (id, ray, o, opl, w, q) => { (pulsesAt[id] = pulsesAt[id] || []).push(Object.assign({}, ray.pl0, { ch: ray.pch, P: ray.P, lambda: ray.lambda, opl, src: ray.src, o, d: ray.d, key: U.round(ray.lambda, 3) + '|' + ray.rt, color: ray.color,
+    w: q ? O.qRadius(q, ray.lambda * 1e-6, ray.M2 || 1) : Math.abs(w || 0) * scale / gMag })); };
 
   // tS: direction of the surface a ray starts on (set through `base`), so its drawn beam is cut along that surface
   // op: what the element did to the beam's shape, for the wave-optics calculation (f: focal length in mm, r / mask: aperture or
@@ -335,6 +339,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     // the beam as it arrives at this surface (q, path length) — not as it left the last one
     const qa = base.q;
     const rayAt = Object.assign({}, ray, { q: qa, opl: base.opl, w, o: hit });
+    if (ray.tau > 0 && ray.pch && !ray.ghost) { if (!ray.inside && !ray.glass && (pulsesAt[s.obj.id] || []).length < 40) arrive(s.obj.id, ray, hit, base.opl, w, qa); ray.rt += '>' + s.obj.id; }
     const lensQ = f => (qa ? { q: O.qLens(qa, f * scale) } : {});
     switch (s.kind) {
       case 'mirror': {
@@ -344,7 +349,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         if (wmask) Tm = patch.op.T;
         if (s.f) { const f = s.f / scale; if (!vert) patch.d = lensDeflect(patch.d, s, hit, f); dw = dw - w / f; q = lensQ(f); }
         const piezo = (s.obj.props.piezo || 0) * 2e-6;   // nm → mm, double pass
-        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: base.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? Object.assign({ gdd: (ray.gdd || 0) + s.gdd }, chain(ray, { k: 'poly', gdd: s.gdd, tod: 0, id: s.obj.id })) : {})));
         break;
       }
       case 'splitter': {
@@ -373,7 +378,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const gh = T > 0 ? ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert) : null;
         if (gh) out.push(gh.g);
         const a = afterGhost(ray, gh), P0 = a.P == null ? ray.P : a.P, E0 = a.E || ray.E;
-        if (T > 0) out.push(child(ray, Object.assign({}, base, { P: P0 * T, E: O.scaleJ(E0, Math.sqrt(T)) })));
+        if (T > 0) out.push(child(ray, Object.assign({}, base, { P: P0 * T, E: O.scaleJ(E0, Math.sqrt(T)) }, s.mode === 'nd' ? {} : chain(ray, { k: 'flt', f: { mode: s.mode, center: s.center, width: s.width, edge: s.edge, T: s.T }, id: s.obj.id }))));
         else record(s.obj, rayAt);
         break;
       }
@@ -381,7 +386,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const f = (s.f || 100) / scale;
         const gh = ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert);
         if (gh) out.push(gh.g);
-        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } })));
+        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } }, s.gdd ? Object.assign({ gdd: (ray.gdd || 0) + s.gdd }, chain(ray, { k: 'poly', gdd: s.gdd, tod: 0, id: s.obj.id })) : {})));
         break;
       }
       case 'waveplate': {
@@ -491,12 +496,15 @@ RNBX.trace = function trace(doc, opt = {}) {
         break;
       }
       case 'shg': {
-        const eta = U.clamp(s.eff == null ? 0.3 : s.eff, 0, 1);
+        const m = s.harmonic || 2, phys = s.calc && m === 2 && RNBX.ultrafast && !ray.ghost, cw = Math.max(1e-4, Math.abs(w) * scale / gMag);
+        const sh = phys ? RNBX.ultrafast.shg({ P: ray.P, lam: ray.lambda, q: qa, w: cw, c: s.calc, pu: ray.tau > 0 && ray.pch ? Object.assign({}, ray.pl0, { ch: ray.pch }) : null }) : null;
+        if (sh && (!doubling[s.obj.id] || ray.P > doubling[s.obj.id].P)) doubling[s.obj.id] = Object.assign(sh, { P: ray.P });
+        const eta = sh ? U.clamp(sh.eff, 0, 1) : U.clamp(s.eff == null ? 0.3 : s.eff, 0, 1);
         if (eta < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - eta), E: O.scaleJ(ray.E, Math.sqrt(1 - eta)) })));
         if (eta > 0) {
           const E = ray.E ? O.scaleJ([C.scale(ray.E[1], -1), ray.E[0]], Math.sqrt(eta)) : null;
           const L2 = ray.lambda / (s.harmonic || 2);
-          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
+          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, ...(ray.tau > 0 ? Object.assign({ tau: ray.tau / Math.sqrt(m), gdd: (ray.gdd || 0) / m }, chain(ray, { k: 'shg', m, L: sh ? s.calc.L : 0, gvm: sh ? s.calc.gvm : 0, id: s.obj.id })) : {}), op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
         }
         break;
       }
@@ -522,7 +530,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         if (T > 0) out.push(child(ray, Object.assign({}, base, { P: ray.P * T, E: O.scaleJ(ray.E, Math.sqrt(T)) })));
         else record(s.obj, rayAt);
         if (s.emit && !ray.emitted) {
-          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
+          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, tau: 0, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
           const qBack = qa ? { q: { re: -qa.re, im: qa.im } } : {};
           if (s.emitDir !== 'forward') out.push(child(ray, Object.assign({}, base, em, qBack, vert ? { vz: -ray.vz } : { d: V.mul(d, -1) }, { dw: -ray.dw, last: -1, ignore: s.obj.id })));
           if (s.emitDir === 'forward' || s.emitDir === 'both') out.push(child(ray, Object.assign({}, base, em)));
@@ -534,7 +542,7 @@ RNBX.trace = function trace(doc, opt = {}) {
         const outs = (s.outs ? s.outs(ray.lambda) : []).filter(o => o.frac > 0 && o.lambda > 0);
         const used = Math.min(1, outs.reduce((a, o) => a + o.frac, 0));
         if (used < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - used), E: O.scaleJ(ray.E, Math.sqrt(1 - used)) })));
-        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
+        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, tau: 0, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
         break;
       }
       case 'circulator': {
@@ -596,11 +604,14 @@ RNBX.trace = function trace(doc, opt = {}) {
           if (!prev || ray.P > prev.Pin) coupling[link.id] = Object.assign(cp, { Pin: ray.P, lambda: ray.lambda, wIn, angle: ang, lens: f, fiberName: ftp.name });
         }
         fl[ray.lambda] = (fl[ray.lambda] || 0) + ray.P;
-        if (tdef && tdef.fiberSink) { record(target, Object.assign({}, ray, { P: ray.P * eff })); break; }
+        // pulses: the fused silica of the fibre
+        const fL = (link.props.length || 40) * scale, fgl = ray.tau > 0 ? Object.assign({ gdd: (ray.gdd || 0) + gvdOf('FS', ray.lambda) * fL }, chain(ray, { k: 'mat', mat: 'FS', L: fL, id: link.id })) : {};
+        if (tdef && tdef.fiberSink) { record(target, Object.assign({}, ray, { P: ray.P * eff }, fgl)); if (ray.tau > 0 && ray.pch) arrive(target.id, Object.assign({}, ray, { P: ray.P * eff }, fgl), null, base.opl + fL * 1.45, w, null); break; }
         // the fibre type sets the output: PM keeps the polarisation, multimode gives a bigger, worse beam
         const ft = RNBX.lib.fiberType(link.props), keepPol = !!ft.pm;
         const wOut = (port.w != null ? port.w : (target.props.beamWidth || doc.style.beamWidth) / 2) * (target.scale || 1) * ft.wk;
         out.push(child(ray, {
+          ...fgl,
           o: U.toWorld(target, port.o), d: V.norm(U.dirToWorld(target, port.d)), last: -1, ignore: tdef && tdef.portInside ? null : target.id, z: target.z || 0, vz: 0,
           s: base.s + (link.props.length || 40), opl: base.opl + (link.props.length || 40) * scale * 1.45,
           P: ray.P * eff, E: keepPol ? O.scaleJ(ray.E, Math.sqrt(eff)) : null,
@@ -722,7 +733,7 @@ RNBX.trace = function trace(doc, opt = {}) {
       }
       case 'pass':
         if (wmask) { const m = maskOf(); out.push(child(ray, Object.assign({}, base, { P: ray.P * m.T, E: O.scaleJ(ray.E, Math.sqrt(m.T)), op: m }))); break; }
-        out.push(child(ray, Object.assign({}, base, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, s.gdd != null ? Object.assign({ gdd: (ray.gdd || 0) + (s.gdd || 0) }, chain(ray, { k: 'poly', gdd: s.gdd || 0, tod: s.tod || 0, id: s.obj.id })) : {})));
         break;
       case 'absorb':
       default:
@@ -798,7 +809,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     const w = ray.w + ray.dw * len;
     const nm = ray.inside || ray.glass ? (ray.nmed || 1) : 1;
     const base = { o: end, last: bi, s: ray.s + len, opl: ray.opl + len * scale * nm, w, ignore: null, vlast: null, q: ray.q ? O.qProp(ray.q, len * scale) : null, tS: tEnd };
-    if (ray.tau && ray.gmat && nm > 1) base.gdd = (ray.gdd || 0) + gvdOf(ray.gmat, ray.lambda) * len * scale;   // pulses: material dispersion in glass
+    if (ray.tau && ray.gmat && nm > 1) { base.gdd = (ray.gdd || 0) + gvdOf(ray.gmat, ray.lambda) * len * scale; Object.assign(base, chain(ray, { k: 'mat', mat: ray.gmat, L: len * scale, id: s.obj.id })); }   // pulses: material dispersion in glass
     const out = [];
     interact(ray, s, end, base, out, { vertical: false, index: bi });
     for (const r of out) queue.push(r);
@@ -826,7 +837,7 @@ RNBX.trace = function trace(doc, opt = {}) {
     h.interf = best;
     delete h.parts;
   });
-  return { segments, hits, fiberLight, coupling, pairs, truncated: segments.length >= MAX_SEGMENTS };
+  return { segments, hits, fiberLight, coupling, pairs, pulsesAt, doubling, truncated: segments.length >= MAX_SEGMENTS };
 };
 
 RNBX.getObjIn = (doc, id) => doc.objects.find(o => o.id === id);
