@@ -155,7 +155,7 @@ const meetsLight = o => {
   if (!d || d.source || d.annotation || d.connection || !d.optics) return false;
   if (d.category === 'Detectors') return o.type !== 'beamdump' && o.type !== 'powermeter';
   let s = []; try { s = d.optics(o.props) || []; } catch (e) { /* parts that need the scene are left out */ }
-  return s.some(q => !['absorb', 'pass', 'aperture'].includes(q.kind));
+  return s.some(q => q.mask || !['absorb', 'pass', 'aperture'].includes(q.kind));
 };
 /* optics and detectors that no beam reaches, and how near the closest of them is missed (drawn mm) */
 const unlit = (doc, tr) => {

@@ -467,9 +467,30 @@ T.list.push({
   },
 });
 
+/* ---------- wave optics ---------- */
+T.list.push({
+  id: 'doubleslit', name: 'Double-slit diffraction (live pattern)', desc: 'Two 40 µm slits, 200 µm apart; the camera image is calculated with wave optics and follows every change',
+  build() {
+    const d = base('nature-15', 130, 48, 'Double-slit diffraction');
+    d.objects.push(mk('laser', 16, 24, 0, { lambda: 532, beamWidth: 1.4, L: 16 }, 'Laser 532 nm', [0, 7.5]), mk('dmask', 36, 24, 0, { mKind: 'double', mA: 40, mD: 200 }, 'Double slit', [0, 8]),
+      mk('camera', 96, 24, 0, { showImage: true, imgModel: 'wave', imgSize: 22, imgSide: 'right', imgFov: 16 }, 'Camera', [0, 8]));
+    return d;
+  },
+});
+T.list.push({
+  id: 'vortex', name: 'Vortex beam from an SLM (live pattern)', desc: 'A spatial light modulator writes a spiral phase; the lens focuses the beam into a ring with a dark centre',
+  build() {
+    const d = base('nature-15', 130, 84, 'Vortex beam from a spatial light modulator');
+    d.objects.push(mk('laser', 18, 62, 0, { lambda: 633, beamWidth: 3, L: 18 }, 'He–Ne laser', [0, 7.5]), mk('slm', 52, 62, ang(R, UP), { mKind: 'vortex', mL: 1 }, 'SLM (spiral phase)', [4, 8]),
+      mk('mirror', 52, 24, ang(UP, R), {}, 'M', [-5, -4]), mk('lens', 68, 24, 0, { f: 250, d: 9 }, 'L (f = {f} mm)', [0, 8]), mk('camera', 97, 24, 0, { showImage: true, imgModel: 'wave', imgSize: 22, imgSide: 'below', imgMap: 'beam' }, 'Camera', [0, -7]));
+    return d;
+  },
+});
+
 /* groups for the template picker */
 T.GROUPS = [
   ['Interferometers & polarisation', ['michelson', 'mzi', 'fringes', 'polarization']],
+  ['Wave optics & beam shaping', ['doubleslit', 'vortex']],
   ['Microscopy & imaging', ['epifluor', 'confocal', 'lightsheet', 'raman', 'tower', 'fourf', 'aberration']],
   ['Spectroscopy & sensing', ['spectro', 'uvvis', 'darkfield', 'ftir', 'spr', 'ramanprobe', 'biosensor']],
   ['Lasers & ultrafast', ['pumpprobe', 'gaussian', 'expander', 'ga-shg']],

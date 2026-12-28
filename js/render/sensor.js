@@ -132,6 +132,34 @@ SN.png = (B, p, colHex) => {
   return out;
 };
 
+/* colours of an intensity map: scale 'lin' or 'log' (40 dB), map as for the spots */
+SN.paint = (img, w, h, value, map, colHex) => {
+  const col = hex2rgb(colHex), M = map === 'gray' ? MAPS.gray : map === 'viridis' ? MAPS.viridis : null, D = img.data;
+  const dim = [[0, 0, 0], col], hot = [col, col.map(c => c + (255 - c) * 0.85)];
+  for (let i = 0; i < w * h; i++) { const t = value(i), c = M ? lerpMap(M, t) : t < 0.75 ? lerpMap(dim, t / 0.75) : lerpMap(hot, (t - 0.75) / 0.25); D[i * 4] = c[0]; D[i * 4 + 1] = c[1]; D[i * 4 + 2] = c[2]; D[i * 4 + 3] = 255; }
+};
+/* the wave-optics image (render of WO.pattern), kept while the beams, masks and view stay the same */
+const wcache = new Map();
+SN.waveUrl = (r, { map = 'beam', log = false, colour } = {}) => {
+  if (typeof document === 'undefined') return '';
+  const N = r.n, cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const ctx = cv.getContext('2d'), im = ctx.createImageData(N, N), tone = (v, m) => { const t = m > 0 ? v / m : 0; return log ? Math.max(0, 1 + Math.log10(Math.max(t, 1e-9)) / 4) : t; };
+  if (r.colours && r.colours.length > 1 && map === 'beam') {                         // several wavelengths: mix their colours
+    const cs = r.colours.map(c => ({ I: c.I, rgb: hex2rgb(colour(c)) })); let m = 0; for (let i = 0; i < N * N; i++) m = Math.max(m, r.I[i]);
+    for (let i = 0; i < N * N; i++) { let q = [0, 0, 0]; const t = tone(r.I[i], m); cs.forEach(c => { const f = r.I[i] > 0 ? c.I[i] / r.I[i] * t : 0; q = q.map((v, k) => v + f * c.rgb[k]); }); const mx = Math.max(255, ...q); q.forEach((v, k) => { im.data[i * 4 + k] = v * 255 / mx; }); im.data[i * 4 + 3] = 255; }
+  } else SN.paint(im, N, N, i => tone(r.I[i], r.peak), map, r.colours && r.colours[0] ? colour(r.colours[0]) : '#ff3030');
+  ctx.putImageData(im, 0, 0); return cv.toDataURL('image/png');
+};
+SN.wave = (doc, trace, o) => {
+  const WO = RNBX.waveoptics, plan = WO.paths(doc, trace, o.id), p = o.props; if (!plan.paths.length) return null;
+  const colour = c => lib.colorOf(doc, c.lambda, c.color), tidy = (k, v) => typeof v === 'number' ? +v.toPrecision(9) : v, turn = plan.paths.map(q => Object.assign({}, q, { ph: U.round((q.ph - plan.paths[0].ph) % (2 * Math.PI), 3) }));
+  const key = JSON.stringify([turn, p.imgFov || 0, p.imgMap || 'beam', plan.paths.map(colour)], tidy);
+  if (wcache.has(key)) return wcache.get(key);
+  const r = WO.pattern(plan, { N: 256, n: 192, fov: p.imgFov || 0 }), out = r && { F: r.F, dark: !!r.dark, url: r.dark ? '' : SN.waveUrl(r, { map: p.imgMap, colour }) };
+  if (wcache.size > 40) wcache.delete(wcache.keys().next().value);
+  wcache.set(key, out); return out;
+};
+
 const fmtLen = mm => mm >= 1 ? U.fmt(mm, mm >= 10 ? 1 : 2) + ' mm' : mm >= 0.001 ? U.fmt(mm * 1000, mm >= 0.01 ? 0 : 1) + ' µm' : U.fmt(mm * 1e6, 0) + ' nm';
 
 /* the image beside the part: { img, caption } in page coordinates */
@@ -160,6 +188,13 @@ SN.draw = (o, doc, trace, I) => {
   if (!B) {
     return { img: `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000" stroke="${frame}" stroke-width="${lw}"/></g>`,
       caption: `<text x="${n(x + s / 2)}" y="${n(y + s + fs * 1.1)}" text-anchor="middle" font-family="${U.esc(doc.style.font)}" font-size="${n(fs)}" fill="${frame}">no light</text>` };
+  }
+  if (p.imgModel === 'wave' && RNBX.waveoptics) {
+    const r = SN.wave(doc, trace, o), pic = r ? r.url : '';
+    if (r) {
+      const img = `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000"/>` + (pic ? `<image x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" preserveAspectRatio="none" href="${pic}" xlink:href="${pic}"/>` : '') + `<rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="none" stroke="${frame}" stroke-width="${lw}"/></g>`;
+      return { img, caption: `<text x="${n(x + s / 2)}" y="${n(y + s + fs * 1.1)}" text-anchor="middle" font-family="${U.esc(doc.style.font)}" font-size="${n(fs)}" fill="${frame}">${r.dark ? 'no light' : fmtLen(2 * r.F) + ' field'}</text>`, info: { F: r.F, wave: true, url: pic } };
+    }
   }
   const r = SN.png(B, p, lib.colorOf(doc, B.bs[0].lambda, B.bs[0].color));
   const img = `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000"/>` +

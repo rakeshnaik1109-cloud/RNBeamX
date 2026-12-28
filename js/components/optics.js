@@ -156,7 +156,7 @@ lib.register({
     }
     return s + face + H.line(S, 0, -p.w / 2, 0, p.w / 2, '', 1.2);
   },
-  optics: p => [{ kind: p.transmit ? 'pass' : 'mirror', a: [0, -p.w / 2], b: [0, p.w / 2], R: p.R }],
+  optics: p => [{ kind: p.transmit ? 'pass' : 'mirror', a: [0, -p.w / 2], b: [0, p.w / 2], R: p.R, mask: p.mKind && p.mKind !== 'none' ? p : null }],
   solid: (p, bh) => [{ kind: 'box', x: [0, p.t], y: [-p.w / 2, p.w / 2], z: [bh - p.w * 0.4, bh + p.w * 0.4], mat: p.transmit ? { color: '#9fb0c6', alpha: 0.55 } : 'dark' }, { kind: 'box', x: [-0.12, 0], y: [-p.w / 2 + 0.5, p.w / 2 - 0.5], z: [bh - p.w * 0.35, bh + p.w * 0.35], mat: 'mirror' }],
   mount: true,
 });
@@ -527,6 +527,63 @@ lib.register({
   },
   optics: p => [{ kind: 'aperture', a: [0, -p.d / 2], b: [0, p.d / 2], r: p.r }],
   solid: (p, bh) => [{ kind: 'box', x: [-p.t / 2, p.t / 2], y: [-p.d / 2, -p.r], z: [bh - p.d / 2, bh + p.d / 2], mat: 'anod' }, { kind: 'box', x: [-p.t / 2, p.t / 2], y: [p.r, p.d / 2], z: [bh - p.d / 2, bh + p.d / 2], mat: 'anod' }],
+});
+
+/* ---------- masks and phase plates (engine/waveoptics.js works out what they do) ---------- */
+const MZ = [['defocus', 'Defocus'], ['astig', 'Astigmatism'], ['coma', 'Coma'], ['trefoil', 'Trefoil'], ['spherical', 'Spherical aberration']];
+const uses = k => p => { const m = RNBX.waveoptics && RNBX.waveoptics.MASKS[p.mKind]; return !!(m && m.use.includes(k)); };
+const maskParams = kinds => [
+  { key: 'mKind', label: 'Pattern', type: 'select', options: () => kinds(), hint: 'Sizes are real ones on the beam. See the result with Lab ▸ Wave optics, or with “Show what it records” on a camera or screen.' },
+  { key: 'mA', label: 'Slit width', type: 'number', unit: 'µm', min: 0.5, max: 50000, step: 5, show: uses('mA'), animatable: true },
+  { key: 'mB', label: 'Height', type: 'number', unit: 'µm', min: 0.5, max: 50000, step: 5, show: uses('mB') },
+  { key: 'mD', label: 'Spacing (period)', type: 'number', unit: 'µm', min: 1, max: 50000, step: 5, show: uses('mD'), animatable: true },
+  { key: 'mN', label: 'Number of slits', type: 'number', min: 1, max: 200, step: 1, show: uses('mN') },
+  { key: 'mDia', label: 'Diameter', type: 'number', unit: 'µm', min: 1, max: 50000, step: 10, show: uses('mDia'), animatable: true },
+  { key: 'mDin', label: 'Inner diameter', type: 'number', unit: 'µm', min: 0, max: 50000, step: 10, show: uses('mDin') },
+  { key: 'mPos', label: 'Edge position', type: 'number', unit: 'µm', min: -50000, max: 50000, step: 10, show: uses('mPos'), animatable: true },
+  { key: 'mPh', label: 'Phase depth', type: 'number', unit: '°', min: 0, max: 3600, step: 5, show: uses('mPh'), animatable: true, hint: '360° = one wavelength' },
+  { key: 'mL', label: 'Vortex charge', type: 'number', min: -20, max: 20, step: 1, show: uses('mL') },
+  { key: 'mCone', label: 'Deflection towards the axis', type: 'number', unit: 'mrad', min: -100, max: 100, step: 0.5, show: uses('mCone'), hint: 'for a glass axicon: (n − 1) × base angle' },
+  { key: 'mF', label: 'Focal length', type: 'number', unit: 'mm', min: 1, max: 10000, step: 5, show: uses('mF') },
+  { key: 'mLam', label: 'Design wavelength', type: 'number', unit: 'nm', min: 10, max: 20000, step: 1, show: uses('mLam') },
+  { key: 'mZ', label: 'Aberration', type: 'select', options: MZ, show: uses('mZ') },
+  { key: 'mW', label: 'Size (RMS)', type: 'number', unit: 'waves', min: -5, max: 5, step: 0.01, show: uses('mW'), animatable: true },
+  { key: 'mSeed', label: 'Random pattern no.', type: 'number', min: 1, max: 9999, step: 1, show: uses('mSeed') },
+  { key: 'mRot', label: 'Turned about the beam', type: 'number', unit: '°', min: -180, max: 180, step: 1, show: p => p.mKind && p.mKind !== 'none', hint: '0° = slits side by side in the table plane', animatable: true },
+];
+const MASK_DEFAULTS = { mA: 100, mB: 100, mD: 300, mN: 5, mDia: 500, mDin: 300, mPos: 0, mPh: 180, mL: 1, mCone: 2, mF: 200, mLam: 532, mZ: 'spherical', mW: 0.1, mSeed: 1, mRot: 0 };
+const kindsOf = f => Object.entries(RNBX.waveoptics.MASKS).filter(([, m]) => !m.hidden && f(m)).map(([k, m]) => [k, m.name]);
+{ const slm = lib.get('slm'); slm.params.push(...maskParams(() => [['none', 'None (acts as a mirror or window)']].concat(kindsOf(m => !m.amp)))); Object.assign(slm.defaults, MASK_DEFAULTS, { mKind: 'none' }); }
+lib.register({
+  type: 'dmask', name: 'Diffraction mask / phase plate', abbr: 'DM', category: 'Filters & dispersion', keywords: 'diffraction mask slit double slit young pinhole aperture phase plate vortex spiral axicon bessel zone plate knife edge aberration zernike speckle wave optics fresnel fraunhofer airy',
+  defaults: Object.assign({ d: 9, t: 0.8, mKind: 'double' }, MASK_DEFAULTS),
+  params: [P.diameter(9), P.thick(0.8), ...maskParams(() => kindsOf(() => true))],
+  variants: [
+    { name: 'Double slit', abbr: 'DS', props: { mKind: 'double' }, keywords: 'young interference' },
+    { name: 'Single slit (diffraction)', abbr: 'S', props: { mKind: 'slit' }, keywords: 'sinc fraunhofer' },
+    { name: 'Round hole (diffraction)', abbr: 'PH', props: { mKind: 'circle' }, keywords: 'airy disc pinhole fresnel' },
+    { name: 'Vortex phase plate', abbr: 'VPP', props: { mKind: 'vortex' }, keywords: 'orbital angular momentum oam laguerre doughnut spiral' },
+    { name: 'Axicon phase plate', abbr: 'AX', props: { mKind: 'axicon' }, keywords: 'bessel beam cone' },
+    { name: 'Zone plate', abbr: 'ZP', props: { mKind: 'zone', mDia: 5000 }, keywords: 'fresnel lens focus' },
+    { name: 'Aberration plate', abbr: 'AB', props: { mKind: 'zernike', mDia: 5000 }, keywords: 'zernike coma spherical astigmatism strehl' }],
+  snap: 'perp', mount: true, labelPos: [0, 7],
+  bbox: p => [-p.t / 2, -p.d / 2, p.t / 2, p.d / 2],
+  draw(p, S) {
+    const m = RNBX.waveoptics.MASKS[p.mKind] || {}, h = p.d / 2, t = p.t;
+    if (!m.amp || p.mKind === 'zernike') {                                      // a phase plate: glass with a stepped relief
+      let s = H.rect(S, -t / 2, -h, t, p.d, S.fill('glass'), 'rx="0.15"');
+      for (let i = 0; i < 6; i++) s += `<rect x="${n(t / 2)}" y="${n(-h * 0.7 + i * h * 1.4 / 6)}" width="${n(0.12 + 0.12 * (i % 3))}" height="${n(h * 1.4 / 6)}" fill="${U.mix('#2a3b55', '#c9d6ea', (i % 3) / 2)}" stroke="none"/>`;
+      return s;
+    }
+    // an opaque plate with openings where the pattern has them (not to scale)
+    const gaps = { slit: [[0, 0.5]], double: [[-0.75, 0.32], [0.75, 0.32]], pinholes: [[-0.75, 0.32], [0.75, 0.32]], circle: [[0, 0.7]], rect: [[0, 0.7]], ring: [[-0.9, 0.35], [0.9, 0.35]], stop: [[-1.9, 1.3], [1.9, 1.3]], knife: [[h / 2, h / 2]], multi: [-2, -1, 0, 1, 2].map(k => [k * 0.8, 0.2]), zone: [[0, 0.6], [-1.3, 0.25], [1.3, 0.25], [-2.1, 0.16], [2.1, 0.16]] }[p.mKind] || [[0, 0.5]];
+    const cuts = gaps.map(([c, w]) => [Math.max(-h, c - w), Math.min(h, c + w)]).sort((a, b) => a[0] - b[0]);
+    let s = '', y = -h;
+    cuts.concat([[h, h]]).forEach(([a, b]) => { if (a - y > 0.02) s += H.rect(S, -t / 2, y, t, a - y, S.fill('black')); y = b; });
+    return s;
+  },
+  optics: p => [{ kind: 'pass', a: [0, -p.d / 2], b: [0, p.d / 2], mask: p }],
+  solid: (p, bh) => [{ kind: 'cyl', x: [-p.t / 2, p.t / 2], r: [p.d / 2, p.d / 2], mat: (RNBX.waveoptics.MASKS[p.mKind] || {}).amp && p.mKind !== 'zernike' ? 'anod' : 'glass' }],
 });
 
 /* ================= Modulators & nonlinear ================= */

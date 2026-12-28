@@ -173,9 +173,10 @@ lib.P = {
   { key: 'showImage', label: 'Show what it records', type: 'bool', hint: 'Draws the light arriving here beside the part, computed from the traced beams: spot positions, beam size (Gaussian model) and interference fringes between beams from the same source.' },
   { key: 'imgSide', label: 'Image position', type: 'select', options: [['right', 'Right'], ['left', 'Left'], ['above', 'Above'], ['below', 'Below']], show: p => p.showImage },
   { key: 'imgSize', label: 'Image size', type: 'number', unit: 'mm', min: 4, max: 80, step: 0.5, show: p => p.showImage },
+  { key: 'imgModel', label: 'Calculated with', type: 'select', options: [['spots', 'Beam spots (fast)'], ['wave', 'Wave optics (diffraction)']], show: p => p.showImage, hint: 'Wave optics carries the field through every lens, aperture, mask and phase plate on the way: diffraction, clipping, aberrations and fringes.' },
   { key: 'imgFov', label: 'Field of view (0 = automatic)', type: 'number', unit: 'mm', min: 0, max: 200, step: 0.01, show: p => p.showImage },
   { key: 'imgMap', label: 'Colours', type: 'select', options: [['beam', 'Beam colour'], ['gray', 'Greyscale'], ['viridis', 'Viridis']], show: p => p.showImage },
 ],
 };
-lib.SENSOR_DEFAULTS = { showImage: false, imgSide: 'right', imgSize: 14, imgFov: 0, imgMap: 'beam' };
+lib.SENSOR_DEFAULTS = { showImage: false, imgSide: 'right', imgSize: 14, imgFov: 0, imgMap: 'beam', imgModel: 'spots' };
 })();

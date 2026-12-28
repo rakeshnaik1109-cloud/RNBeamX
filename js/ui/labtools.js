@@ -5,6 +5,8 @@
      (distance, power, Gaussian radius and wavefront, polarisation).
    - Optimiser: adjusts chosen positions, angles and settings to
      reach a goal (the search itself is engine/optimise.js).
+   - Wave optics: the light pattern at a detector, its cuts, phase and
+     the map along the beam (the calculation is engine/waveoptics.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
      of power and beam position at a detector, and which parts
      are the most sensitive.
@@ -172,7 +174,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -289,6 +291,79 @@ pane.opt = box => {
   setGoal();
   return [go, use];
 };
+/* wave optics: the pattern at a detector, with diffraction, clipping, masks and interference */
+const chart = (x, ys, unit) => {
+  const W = 420, H = 170, l = 8, b = 30, t = 8, w = W - 2 * l, h = H - b - t, x0 = x[0], x1 = x[x.length - 1], mx = Math.max(...ys.flatMap(y => y.v), 1e-30), step = niceStep((x1 - x0) / 5);
+  const X = v => l + (v - x0) / (x1 - x0) * w, Y = v => t + h - v / mx * h, path = v => v.map((q, i) => (i ? 'L' : 'M') + X(x[i]).toFixed(1) + ' ' + Y(q).toFixed(1)).join(' ');
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="lt-svg" role="img" aria-label="Cuts through the centre of the pattern"><line x1="${l}" x2="${W - l}" y1="${t + h}" y2="${t + h}" stroke="currentColor" stroke-width="0.8"/>`;
+  for (let k = Math.ceil(x0 / step); k * step <= x1; k++) s += `<line x1="${X(k * step)}" x2="${X(k * step)}" y1="${t + h}" y2="${t + h + 4}" stroke="currentColor" stroke-width="0.8"/><text x="${X(k * step)}" y="${t + h + 15}" font-size="10" text-anchor="middle" fill="currentColor">${U.fmt(k * step, 4)}</text>`;
+  s += `<text x="${W / 2}" y="${H - 2}" font-size="10" text-anchor="middle" fill="currentColor">Position (${unit})</text>`;
+  ys.slice().reverse().forEach(y => { s += `<path d="${path(y.v)}" fill="none" stroke="${y.c}" stroke-width="1.6"${y.dash ? ' stroke-dasharray="4 3"' : ''}/>`; });
+  return s + '</svg>';
+};
+const niceStep = v => { const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; };
+const lenUnit = mm => mm < 0.2 ? ['µm', 1000] : ['mm', 1];
+const canvasUrl = (w, h, fill) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const c = cv.getContext('2d'), im = c.createImageData(w, h); fill(im); c.putImageData(im, 0, 0); return cv.toDataURL('image/png'); };
+const HUE = t => [0, 1, 2].map(k => { const h = (t * 6 + [5, 3, 1][k]) % 6; return 255 * (1 - Math.max(0, Math.min(h, 4 - h, 1))); });
+LT.wavePicture = (r, view, map, colour) => view === 'phase'
+  ? canvasUrl(r.n, r.n, im => { for (let i = 0; i < r.n * r.n; i++) { const c = HUE((r.phase[i] / (2 * Math.PI) + 1) % 1), a = Math.min(1, Math.sqrt(r.I[i] / (r.peak || 1)) * 2); c.forEach((v, k) => { im.data[i * 4 + k] = v * a; }); im.data[i * 4 + 3] = 255; } })
+  : RNBX.sensor.waveUrl(r, { map, log: view === 'log', colour });
+pane.wave = box => {
+  const WO = RNBX.waveoptics, doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && d.category === 'Detectors'; });
+  if (!dets.length || !sources(doc).length) { box.append(note('Add a laser and a detector (camera, screen, profiler…) first: the light pattern is worked out at the detector. Masks, phase plates and zone plates are in the library under Filters & dispersion.')); return; }
+  const tr = RNBX.trace(doc), sel = el('select', { 'aria-label': 'Detector' }, dets.map(o => el('option', { value: o.id, text: nameOf(o) + (tr.hits[o.id] ? '' : ' (no light now)') })));
+  const first = S.selection.map(RNBX.getObj).find(o => dets.includes(o)) || dets.find(o => tr.hits[o.id] && o.type !== 'beamdump'); if (first) sel.value = first.id;
+  const pick = (name, opts) => el('select', { 'aria-label': name }, opts.map(([v, t]) => el('option', { value: v, text: t })));
+  const view = pick('Picture', [['lin', 'Intensity'], ['log', 'Intensity, log scale (40 dB)'], ['phase', 'Phase']]), map = pick('Colours', [['beam', 'Beam colour'], ['viridis', 'Viridis'], ['gray', 'Greyscale']]), grid = pick('Grid', [['256', '256 × 256 (fast)'], ['512', '512 × 512'], ['1024', '1024 × 1024 (slow)']]);
+  const fov = numField('Field of view, 0 = automatic', 0, { min: 0 }, 'mm'), out = el('div', { 'aria-live': 'polite' }), colour = c => lib.colorOf(doc, c.lambda, c.color);
+  const field = (t, c) => el('div', { class: 'field' }, el('label', {}, t), c);
+  let r = null, al = null, timer = null;
+  const paint = () => {
+    out.innerHTML = '';
+    if (!r) { out.append(note(tr.hits[sel.value] ? 'Only ray bundles or light from inside a part reach this detector. Wave optics needs a laser beam.' : 'No beam reaches this detector. Line it up first: the optimiser can do it for you.')); return; }
+    if (r.dark) { out.append(note('Everything is blocked on the way: ' + (r.cuts.map(c => c.name).join(', ') || 'no light is left') + '.')); return; }
+    const [u, k] = lenUnit(r.F), sig = v => String(+v.toPrecision(4)), L = v => sig(v * k) + ' ' + u, col = colour(r.colours[0]);
+    const fig = el('figure', {}, el('img', { src: LT.wavePicture(r, view.value, map.value, colour), class: 'lt-wave', alt: 'Calculated light pattern at the detector' }), el('figcaption', { text: `${L(2 * r.F)} × ${L(2 * r.F)}, seen along the beam` }));
+    const cuts = el('div', {}, el('div', { html: chart(r.axis.map(v => v * k), [{ v: r.cx, c: '#d1242f' }, { v: r.cy, c: '#5b8def', dash: true }], u) }),
+      el('div', { class: 'lt-key' }, el('span', { html: '<i style="background:#d1242f"></i>in the table plane' }), el('span', { html: '<i style="background:#5b8def"></i>vertical' })),
+      table(['', 'In the plane', 'Vertical'], [['Full width at half maximum', L(r.fwx), L(r.fwy)], ['Beam width D4σ (inside the picture)', L(r.d4x), L(r.d4y)]]));
+    out.append(el('div', { class: 'lt-pair' }, fig, cuts));
+    const rows = [['Power at the detector', r.beams > 1 ? `${fmtP(r.power)} if the beams did not interfere; ${fmtP(r.seen)} in this picture` : fmtP(r.power)], ['Peak irradiance', sig(r.peak * 0.1) + ' W/cm²'], ['Beams added', String(r.beams)]];
+    r.cuts.filter(c => c.share < 0.99995).forEach(c => rows.push([`Passes the ${c.name}`, U.fmt(c.share * 100, 3) + ' %']));
+    out.append(table(['', 'Value'], rows));
+    if (al) {
+      const png = canvasUrl(al.nz, al.nx, im => { let m = 0; al.I.forEach(v => { m = Math.max(m, v); }); RNBX.sensor.paint(im, al.nz, al.nx, i => Math.sqrt(al.I[i] / (m || 1)), map.value, col); });
+      out.append(el('h4', { text: 'Along the beam, from the last lens, mask or aperture to the detector' }), el('img', { src: png, class: 'lt-along', alt: 'Light in the table plane along the beam' }), el('div', { class: 'lt-ends' }, el('span', { text: 'last element' }), el('span', { text: `${fmtLen(al.L)} long, ${fmtLen(2 * al.H)} high (not to scale; brightness is the square root of the intensity)` }), el('span', { text: 'detector' })));
+    }
+    r.notes.forEach(t => out.append(note(t)));
+  };
+  const run = () => {
+    out.innerHTML = ''; out.append(note('Calculating…'));
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!document.contains(box)) return;
+      try { const N = +grid.value, plan = WO.paths(doc, RNBX.trace(doc), sel.value); r = WO.pattern(plan, { N, n: Math.min(512, N), fov: +fov.inp.value || 0 }); al = r && !r.dark ? WO.along(plan, { N: 256, nz: 260, nx: 130 }) : null; } catch (e) { r = null; out.innerHTML = ''; out.append(note(e.message)); return; }
+      paint(); live.disabled = !('showImage' in RNBX.getObj(sel.value).props); put.disabled = csv.disabled = !r || !!r.dark;
+    }, 40);
+  };
+  const put = btn('Put it in the figure', () => {
+    if (!r || r.dark) return;
+    const det = RNBX.getObj(sel.value), im = RNBX.createObject('image', 0, 0), s = Math.max(16, Math.min(36, S.doc.page.height * 0.35)), bb = lib.worldBox(det);
+    Object.assign(im.props, { href: LT.wavePicture(r, view.value, map.value, colour), w: s, h: s, aspect: 1 });
+    im.x = U.clamp(bb[2] + 3 + s / 2, s / 2, S.doc.page.width - s / 2); im.y = U.clamp((bb[1] + bb[3]) / 2, s / 2, S.doc.page.height - s / 2);
+    RNBX.addObject(im); done('Pattern added as a picture. It does not follow later changes.');
+  }, true);
+  const live = btn('Keep a live image beside the detector', () => {
+    const det = RNBX.getObj(sel.value); RNBX.history.checkpoint(); Object.assign(det.props, { showImage: true, imgModel: 'wave', imgFov: +fov.inp.value || 0, imgMap: map.value });
+    RNBX.changed(); RNBX.select([det.id]); done('The detector now shows its wave-optics image and updates as you edit.');
+  });
+  const csv = btn('Download cuts (CSV)', () => r && U.download(new Blob([LT.csv([['Position (mm)', 'In the table plane (mW/mm²)', 'Vertical (mW/mm²)']].concat(r.axis.map((x, i) => [U.round(x, 6), +r.cx[i].toPrecision(6), +r.cy[i].toPrecision(6)])))], { type: 'text/csv' }), 'light_pattern.csv'));
+  const done = msg => { put.closest('.modal').querySelector('.modal-head .icon-btn').click(); RNBX.toast(msg, '', { label: 'Undo', fn: () => RNBX.history.undo() }); };
+  sel.onchange = grid.onchange = run; fov.inp.onchange = run; view.onchange = map.onchange = paint;
+  box.append(el('div', { class: 'lt-grid' }, field('Detector', sel), field('Picture', view), field('Colours', map), field('Grid', grid), fov.row), out);
+  run();
+  return [put, live, csv];
+};
 pane.tol = box => {
   const doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && (d.category === 'Detectors' || d.fiberSink); });
   if (!dets.length) { box.append(note('Add a detector (camera, photodiode, screen, spectrometer…): tolerances are judged by the light it receives.')); return; }
@@ -383,7 +458,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;

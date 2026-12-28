@@ -942,6 +942,8 @@ into real ones.
   the distance from the source, the power, and in the Gaussian beam model the
   1/e² radius and wavefront radius there, plus the polarisation. *Download CSV*.
 - **Optimiser**: adjusts the setup until it reaches a goal; see *Optimiser* below.
+- **Wave optics**: the light pattern at a detector with diffraction and interference;
+  see *Wave optics* below.
 - **Tolerance analysis**: pick a detector, a placement error σ (mm) and an angle
   error σ (mrad). Every optical part is moved and turned at random (Gaussian,
   seeded so the same run repeats) for the number of trials you set. The result is
@@ -1016,6 +1018,48 @@ Good to know:
 The search is a seeded differential evolution inside your ranges followed by
 Nelder–Mead refinement, so the same settings give the same answer, and the answer is
 never worse than the start.
+
+### Wave optics
+
+**Lab ▸ Wave optics** works out the light pattern at a detector by carrying the
+laser's field through everything on the traced path. It shows the intensity (linear
+or logarithmic) or the phase, cuts in the table plane and vertically, the power and
+peak irradiance, how much passes each aperture, and a map along the beam from the
+last element to the detector. Set a **field of view** to zoom in, and a finer
+**grid** for fine masks.
+
+- *Put it in the figure* adds the picture as it is now.
+- *Keep a live image beside the detector* turns on **Show what it records** with
+  *Calculated with: Wave optics*. It follows every edit and animation. The same
+  choice is in the properties of cameras, screens, profilers and photodiodes.
+
+**What shapes the light**
+
+- **Diffraction mask / phase plate** (*Filters & dispersion*): slits, round and
+  rectangular holes, two holes, ring, obstacle, knife edge, zone plate; and phase
+  plates: vortex, axicon, step, sinusoidal, blazed and fork gratings, rough screen
+  (speckle) and a lens aberration (Zernike: defocus, astigmatism, coma, trefoil or
+  spherical, given as RMS waves over the pupil diameter). Sizes are real ones, in µm.
+- A **spatial light modulator** takes the same phase patterns under *Pattern*.
+- **Irises**, and the rims of lenses and mirrors, clip the beam. Their sizes are read
+  on the scale the beam width is drawn on, so a beam drawn wider than an iris is cut.
+- Beams of one laser and wavelength that meet at the detector **interfere**, with
+  their real angle, path difference and polarisation. Different lasers and
+  wavelengths add as intensities.
+
+**Good to know**
+
+- The calculation is scalar and paraxial: good for beams within roughly 10–15° of
+  the axis and for openings much larger than the wavelength.
+- Lenses are perfect apart from their rim, real-glass lenses included. Add an
+  aberration plate for a lens with errors.
+- A beam with M² above 1 is treated as a clean Gaussian of the same starting radius,
+  so its real focus is larger. Ray bundles, fibre modes and coherence length are not
+  part of it; light leaving a fibre or a sample starts as a new Gaussian beam.
+- Beams crossing at so large an angle that the fringes are finer than a pixel are
+  added without fringes, and a note says so.
+
+Two templates start you off: *Double-slit diffraction* and *Vortex beam from an SLM*.
 
 ### Pulses and dispersion
 

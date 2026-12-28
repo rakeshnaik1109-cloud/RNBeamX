@@ -17,12 +17,12 @@ state (document) ──► tracer ──► renderer (2D) / renderer3d ──►
 | Layer | Files | Responsibility |
 |---|---|---|
 | core | `utils.js`, `state.js` | Vectors, colour, complex numbers; document model, events, selection, undo/redo, page presets |
-| engine | `optics.js`, `labcalc.js`, `tracer.js`, `optimise.js`, `nkdata.js`, `thinfilm.js`, `rcwa.js` | Jones calculus, Sellmeier dispersion, filter models; closed-form lab physics (resonator modes, fibre modes and coupling, GVD and pulse width, laser-safety MPE); ray tracing into beam segments plus detector power; goal-driven search over the traced setup (cost per goal, seeded differential evolution, Nelder–Mead); measured n, k tables and the transfer-matrix solver for planar films |
+| engine | `optics.js`, `labcalc.js`, `tracer.js`, `waveoptics.js`, `optimise.js`, `nkdata.js`, `thinfilm.js`, `rcwa.js` | Jones calculus, Sellmeier dispersion, filter models; closed-form lab physics (resonator modes, fibre modes and coupling, GVD and pulse width, laser-safety MPE); ray tracing into beam segments plus detector power; paraxial field propagation along the traced path (each segment keeps its parent and `op`, what the element did to the beam's shape), masks and phase plates; goal-driven search over the traced setup (cost per goal, seeded differential evolution, Nelder–Mead); measured n, k tables and the transfer-matrix solver for planar films |
 | components | `library.js` + catalogue files (`sources`, `optics`, `detectors`, `vertical`, `photonics`, `plot`, `illustration`, `nanostructures`, `shapes`, `groups`, `annotations`) | The registry and drawing kit; each component declares params, drawing, optical surfaces, sources and 3D parts |
 | render | `text.js`, `defs.js`, `beams.js`, `renderer.js`, `renderer3d.js`, `labels.js` | Text markup, gradients, beam drawing, 2D figure assembly, orthographic 3D with painter's sorting, automatic label placement |
 | anim | `animation.js` | Keyframes, easing, camera track, playback, auto-key |
 | io | `project.js`, `export.js`, `share.js`, `templates.js`, `styles.js` | Files, autosave, clipboard; exporters; built-in setups; style presets and house styles |
-| ui | `dom.js`, `canvas.js`, `palette.js`, `inspector.js`, `layers.js`, `layout.js`, `timeline.js`, `dialogs.js`, `labtools.js`, `menus.js` | The application; `labtools.js` holds the Lab menu (beam path report, optimiser, tolerances, parts list, laser safety, cavity designer) as pure analysis functions plus their dialog |
+| ui | `dom.js`, `canvas.js`, `palette.js`, `inspector.js`, `layers.js`, `layout.js`, `timeline.js`, `dialogs.js`, `labtools.js`, `menus.js` | The application; `labtools.js` holds the Lab menu (beam path report, optimiser, wave optics, tolerances, parts list, laser safety, cavity designer) as pure analysis functions plus their dialog |
 
 ## Adding a component
 

@@ -659,6 +659,11 @@ html.reduce-motion *, html.reduce-motion *::before, html.reduce-motion *::after 
 .lt-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 8px 0; }
 .lt-pair figure { margin: 0; }
 .lt-pair img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.lt-pair img.lt-wave { background: #000; image-rendering: auto; max-width: 420px; display: block; margin: 0 auto; }
+.lt-along { width: 100%; height: 150px; display: block; border-radius: 8px; background: #000; }
+.lt-ends { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); margin: 3px 0 8px; text-align: center; }
+.lt-key { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+.lt-key i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
 .lt-pair figcaption { font-size: 12px; color: var(--muted); text-align: center; margin-top: 2px; }
 
 </style>
@@ -4067,6 +4072,392 @@ FIT.global = async (f, p0, lo, hi, opt = {}) => {
 
 </script>
 <script>
+/* js/engine/waveoptics.js */
+/* ═══════════════════════════════════════════════════════════
+   RNBeamX — engine/waveoptics.js
+   Scalar wave optics along the traced path.
+
+   The tracer says where a beam goes; this module says what it looks
+   like when it gets there. The complex field starts as the source's
+   Gaussian beam and is carried from plane to plane:
+   - free space, thin and real lenses and curved mirrors between two
+     masks are one paraxial ABCD matrix (lengths in glass as L/n);
+   - an iris, a mask, a phase plate, an SLM pattern and the rim of a
+     lens or mirror multiply the field;
+   - at the detector, beams of one source and wavelength add as fields
+     (angle, path length and polarisation from the tracer).
+
+   Propagation is the paraxial (Fresnel / Collins) integral on an N × N
+   grid. The field is stored as u(x,y)·exp(iπκ(x²+y²)/λ) with the
+   curvature κ kept apart, so a tight focus needs no finer grid. Two
+   forms are used, whichever is correctly sampled:
+     Collins   u₂ = (iλB)^-½ ∫ u₁ exp[iπ(Ax₁² − 2x₁x₂)/λB] dx₁,  κ₂ = D/B
+     spectrum  u₂(x₂) = A^-½ F⁻¹{F{u₁} exp(−iπλ(B/A)ν²)}(x₂/A),  κ₂ = C/A
+   Both end in a chirp-z transform, so the output window is free.
+
+   x lies in the table plane (along the drawn aperture), y is vertical.
+   Lengths in mm, wavelengths in nm in the interface and mm inside.
+═══════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+const RNBX = window.RNBX = window.RNBX || {};
+const WO = RNBX.waveoptics = {};
+const PI = Math.PI;
+
+/* ---------- FFT (radix 2, in place) and chirp-z ---------- */
+const plans = new Map();
+const plan = n => {
+  if (plans.has(n)) return plans.get(n);
+  const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2), rev = new Uint32Array(n), bits = Math.round(Math.log2(n));
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * PI * i / n); sin[i] = Math.sin(2 * PI * i / n); }
+  for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b); rev[i] = r; }
+  const p = { cos, sin, rev }; plans.set(n, p); return p;
+};
+const fft = (re, im, inv) => {
+  const n = re.length, { cos, sin, rev } = plan(n);
+  for (let i = 0; i < n; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+  for (let size = 2; size <= n; size <<= 1) {
+    const h = size >> 1, st = n / size;
+    for (let i = 0; i < n; i += size) for (let j = 0, k = 0; j < h; j++, k += st) {
+      const c = cos[k], s = inv ? sin[k] : -sin[k], a = i + j, b = a + h;
+      const xr = re[b] * c - im[b] * s, xi = re[b] * s + im[b] * c;
+      re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+    }
+  }
+};
+WO.fft = fft;
+/* out[m] = Σ a[n] exp(−2πiα(n−c)(m−c)), c = N/2: chirps and the transformed kernel for one N and α */
+const czt = (N, al) => {
+  const M = 2 * N, c = N / 2, wr = new Float64Array(N), wi = new Float64Array(N), kr = new Float64Array(M), ki = new Float64Array(M), tr = new Float64Array(M), ti = new Float64Array(M);
+  for (let n = 0; n < N; n++) { const p = PI * al * (n - c) * (n - c); wr[n] = Math.cos(p); wi[n] = -Math.sin(p); }
+  for (let j = -(N - 1); j < N; j++) { const p = PI * al * j * j, q = (j + M) % M; kr[q] = Math.cos(p); ki[q] = Math.sin(p); }
+  fft(kr, ki);
+  return (re, im) => {
+    tr.fill(0); ti.fill(0);
+    for (let n = 0; n < N; n++) { tr[n] = re[n] * wr[n] - im[n] * wi[n]; ti[n] = re[n] * wi[n] + im[n] * wr[n]; }
+    fft(tr, ti);
+    for (let k = 0; k < M; k++) { const a = tr[k], b = ti[k]; tr[k] = a * kr[k] - b * ki[k]; ti[k] = a * ki[k] + b * kr[k]; }
+    fft(tr, ti, true);
+    for (let m = 0; m < N; m++) { const a = tr[m] / M, b = ti[m] / M; re[m] = a * wr[m] - b * wi[m]; im[m] = a * wi[m] + b * wr[m]; }
+  };
+};
+
+/* one axis: a function that carries a line of N samples (pitch d1) through M to pitch d2 */
+const useCollins = (N, d1, M, lam) => Math.abs(M.B) * lam >= Math.abs(M.A) * N * d1 * d1;
+/* the widest window (full width) that the output may have without copies of itself */
+const maxWindow = (N, d1, M, lam) => useCollins(N, d1, M, lam) ? lam * Math.abs(M.B) / d1 : Math.abs(M.A) * N * d1;
+const axis = (N, d1, M, lam, d2) => {
+  const c = N / 2, pr = new Float64Array(N), pi = new Float64Array(N);
+  if (useCollins(N, d1, M, lam)) {
+    const T = czt(N, d1 * d2 / (lam * M.B)), g = d1 / Math.sqrt(lam * Math.abs(M.B)), s = M.B > 0 ? -1 : 1;      // 1/√i
+    for (let n = 0; n < N; n++) { const x = (n - c) * d1, p = PI * M.A * x * x / (lam * M.B) + s * PI / 4; pr[n] = g * Math.cos(p); pi[n] = g * Math.sin(p); }
+    return (re, im) => { for (let n = 0; n < N; n++) { const a = re[n], b = im[n]; re[n] = a * pr[n] - b * pi[n]; im[n] = a * pi[n] + b * pr[n]; } T(re, im); };
+  }
+  const df = 1 / (N * d1), T1 = czt(N, 1 / N), T2 = czt(N, -df * d2 / M.A), g = 1 / (N * Math.sqrt(Math.abs(M.A))), s = M.A > 0 ? 0 : M.B > 0 ? -PI / 2 : PI / 2, half = Math.abs(M.A) * N * d1 / 2 * (1 + 1e-9);
+  for (let k = 0; k < N; k++) { const f = (k - c) * df, p = -PI * lam * M.B / M.A * f * f + s; pr[k] = g * Math.cos(p); pi[k] = g * Math.sin(p); }
+  return (re, im) => {
+    T1(re, im);
+    for (let k = 0; k < N; k++) { const a = re[k], b = im[k]; re[k] = a * pr[k] - b * pi[k]; im[k] = a * pi[k] + b * pr[k]; }
+    T2(re, im);
+    for (let m = 0; m < N; m++) if (Math.abs(m - c) * d2 > half) re[m] = im[m] = 0;
+  };
+};
+const curv = (N, d1, M, lam) => useCollins(N, d1, M, lam) ? M.D / M.B : M.C / M.A;
+
+/* ---------- fields ----------
+   { N, dx, dy, re, im, kx, ky, lam }: rows are y, columns are x */
+const after = (F, M) => k => ({ A: M.A + M.B * k, B: M.B, C: M.C + M.D * k, D: M.D });    // the stored curvature joins the matrix
+WO.propagate = (F, M, wx, wy) => {
+  const { N, lam } = F, Mx = after(F, M)(F.kx), My = after(F, M)(F.ky);
+  if (Math.abs(M.B) < 1e-12 && Math.abs(M.A - 1) < 1e-12 && wx == null) return Object.assign({}, F, { kx: Mx.C / Mx.A, ky: My.C / My.A });
+  const mx = maxWindow(N, F.dx, Mx, lam), my = maxWindow(N, F.dy, My, lam);
+  const dx = Math.min(wx || mx, mx) / N, dy = Math.min(wy || my, my) / N;
+  const ax = axis(N, F.dx, Mx, lam, dx), ay = axis(N, F.dy, My, lam, dy), re = Float64Array.from(F.re), im = Float64Array.from(F.im);
+  for (let j = 0; j < N; j++) ax(re.subarray(j * N, j * N + N), im.subarray(j * N, j * N + N));
+  const cr = new Float64Array(N), ci = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) { cr[j] = re[j * N + i]; ci[j] = im[j * N + i]; }
+    ay(cr, ci);
+    for (let j = 0; j < N; j++) { re[j * N + i] = cr[j]; im[j * N + i] = ci[j]; }
+  }
+  return { N, dx, dy, re, im, kx: curv(N, F.dx, Mx, lam), ky: curv(N, F.dy, My, lam), lam };
+};
+WO.power = F => { let s = 0; for (let i = 0; i < F.re.length; i++) s += F.re[i] * F.re[i] + F.im[i] * F.im[i]; return s * F.dx * F.dy; };
+/* half-widths, centred on the axis, that hold a fraction of the power in x and in y */
+WO.extent = (F, frac = 0.998) => {
+  const N = F.N, c = N / 2, px = new Float64Array(N), py = new Float64Array(N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const k = j * N + i, v = F.re[k] * F.re[k] + F.im[k] * F.im[k]; px[i] += v; py[j] += v; }
+  const half = p => { const tot = p.reduce((a, b) => a + b, 0); let s = p[c]; for (let h = 1; h < c; h++) { if (s >= frac * tot) return h; s += p[c - h] + p[c + h]; } return c; };
+  return { x: half(px) * F.dx, y: half(py) * F.dy };
+};
+/* a Gaussian beam of power P with complex parameter 1/q = 1/R − iλ/πw² */
+WO.gaussian = (N, hx, hy, lam, w, kap, P = 1) => {
+  const F = { N, dx: 2 * hx / N, dy: 2 * hy / N, re: new Float64Array(N * N), im: new Float64Array(N * N), kx: kap, ky: kap, lam }, a = Math.sqrt(2 * P / (PI * w * w)), c = N / 2, g = new Float64Array(N);
+  for (let i = 0; i < N; i++) g[i] = Math.exp(-Math.pow((i - c) * F.dx / w, 2));
+  for (let j = 0; j < N; j++) { const y = Math.exp(-Math.pow((j - c) * F.dy / w, 2)) * a; for (let i = 0; i < N; i++) F.re[j * N + i] = g[i] * y; }
+  return F;
+};
+
+/* ---------- masks and phase plates ----------
+   Sizes in µm as set on the part. Each kind gives its amplitude and phase at (x, y) mm from its
+   centre, how far it is open (half-extent, mm) and its finest detail. px, py: the pixel, so that
+   an edge falling inside a pixel lets the right share through.                                  */
+const edge = (d, px) => { const t = d / px + 0.5; return t < 0 ? 0 : t > 1 ? 1 : t; };                    // d > 0: inside by d
+const band = (x, a, px) => Math.min(1, Math.max(0, (Math.min(x + px / 2, a / 2) - Math.max(x - px / 2, -a / 2)) / px));
+const disc = (r, R, px) => edge(R - r, px);
+const hash = (i, j, s) => { let h = (i * 374761393 + j * 668265263 + s * 2147483647) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+/* Zernike polynomials, normalised to unit RMS over the pupil (Noll) */
+WO.ZERNIKE = {
+  defocus: (r, t) => Math.sqrt(3) * (2 * r * r - 1),
+  astig: (r, t) => Math.sqrt(6) * r * r * Math.cos(2 * t),
+  coma: (r, t) => Math.sqrt(8) * (3 * r * r * r - 2 * r) * Math.cos(t),
+  trefoil: (r, t) => Math.sqrt(8) * r * r * r * Math.cos(3 * t),
+  spherical: (r, t) => Math.sqrt(5) * (6 * r * r * r * r - 6 * r * r + 1),
+};
+const MK = WO.MASKS = {
+  slit: { name: 'Single slit', amp: true, use: ['mA'], ext: p => [p.mA / 2, Infinity], t: (p, x, y, px) => [band(x, p.mA, px), 0] },
+  double: { name: 'Double slit', amp: true, use: ['mA', 'mD'], ext: p => [(p.mD + p.mA) / 2, Infinity], t: (p, x, y, px) => [band(Math.abs(x) - p.mD / 2, p.mA, px), 0] },
+  multi: { name: 'Several slits (amplitude grating)', amp: true, use: ['mA', 'mD', 'mN'], ext: p => [((p.mN - 1) * p.mD + p.mA) / 2, Infinity],
+    t: (p, x, y, px) => { const n = Math.max(1, Math.round(p.mN)), u = x / p.mD + (n - 1) / 2, k = Math.min(n - 1, Math.max(0, Math.round(u))); return [band((u - k) * p.mD, p.mA, px), 0]; } },
+  circle: { name: 'Round hole', amp: true, use: ['mDia'], ext: p => [p.mDia / 2, p.mDia / 2], t: (p, x, y, px, py) => [disc(Math.hypot(x, y), p.mDia / 2, (px + py) / 2), 0] },
+  rect: { name: 'Rectangular hole', amp: true, use: ['mA', 'mB'], ext: p => [p.mA / 2, p.mB / 2], t: (p, x, y, px, py) => [band(x, p.mA, px) * band(y, p.mB, py), 0] },
+  pinholes: { name: 'Two round holes', amp: true, use: ['mDia', 'mD'], ext: p => [(p.mD + p.mDia) / 2, p.mDia / 2], t: (p, x, y, px, py) => [disc(Math.hypot(Math.abs(x) - p.mD / 2, y), p.mDia / 2, (px + py) / 2), 0] },
+  ring: { name: 'Ring (annulus)', amp: true, use: ['mDia', 'mDin'], ext: p => [p.mDia / 2, p.mDia / 2], t: (p, x, y, px, py) => { const r = Math.hypot(x, y), q = (px + py) / 2; return [Math.max(0, disc(r, p.mDia / 2, q) - disc(r, p.mDin / 2, q)), 0]; } },
+  stop: { name: 'Round obstacle', amp: true, use: ['mDia'], fine: p => p.mDia / 2, t: (p, x, y, px, py) => [1 - disc(Math.hypot(x, y), p.mDia / 2, (px + py) / 2), 0] },
+  knife: { name: 'Knife edge', amp: true, use: ['mPos'], t: (p, x, y, px) => [edge(x - p.mPos, px), 0] },
+  zone: { name: 'Zone plate', amp: true, use: ['mF', 'mLam', 'mDia'], ext: p => [p.mDia / 2, p.mDia / 2], fine: p => p.mLam * p.mF / p.mDia,
+    t: (p, x, y, px, py) => { const r = Math.hypot(x, y), q = r * r / (p.mLam * p.mF); return [disc(r, p.mDia / 2, (px + py) / 2) * (Math.floor(q) % 2 ? 0 : 1), 0]; } },
+  vortex: { name: 'Spiral phase (vortex)', use: ['mL'], t: (p, x, y) => [1, p.mL * Math.atan2(y, x)] },
+  axicon: { name: 'Axicon (cone angle)', use: ['mCone'], fine: (p, lam) => lam / Math.max(1e-9, p.mCone * 1e-3), t: (p, x, y, px, py, lam) => [1, -2 * PI * p.mCone * 1e-3 * Math.hypot(x, y) / lam] },
+  step: { name: 'Phase step', use: ['mPh', 'mPos'], t: (p, x, y) => [1, x > p.mPos ? p.mPh * PI / 180 : 0] },
+  sine: { name: 'Sinusoidal phase grating', use: ['mD', 'mPh'], fine: p => p.mD / 2, t: (p, x) => [1, p.mPh * PI / 180 * Math.sin(2 * PI * x / p.mD)] },
+  blazed: { name: 'Blazed phase grating', use: ['mD', 'mPh'], fine: p => p.mD / 2, t: (p, x) => [1, p.mPh * PI / 180 * (x / p.mD - Math.floor(x / p.mD))] },
+  fork: { name: 'Fork grating (vortex in the first order)', use: ['mD', 'mL', 'mPh'], fine: p => p.mD / 2, t: (p, x, y) => { const q = x / p.mD + p.mL * Math.atan2(y, x) / (2 * PI); return [1, p.mPh * PI / 180 * (q - Math.floor(q))]; } },
+  zernike: { name: 'Lens aberration (Zernike)', use: ['mZ', 'mW', 'mDia'], ext: p => [p.mDia / 2, p.mDia / 2], amp: true, t: (p, x, y, px, py) => { const r = Math.hypot(x, y) / (p.mDia / 2); return [disc(r * p.mDia / 2, p.mDia / 2, (px + py) / 2), 2 * PI * p.mW * (WO.ZERNIKE[p.mZ] || WO.ZERNIKE.spherical)(Math.min(1, r), Math.atan2(y, x))]; } },
+  rough: { name: 'Rough phase screen (speckle)', use: ['mD', 'mPh', 'mSeed'], fine: p => p.mD / 2, t: (p, x, y) => {       // smooth value noise, rms phase mPh
+    const u = x / p.mD, v = y / p.mD, i = Math.floor(u), j = Math.floor(v), s = t => t * t * (3 - 2 * t), a = s(u - i), b = s(v - j), q = (m, n) => hash(i + m, j + n, p.mSeed || 1) - 0.5;
+    return [1, p.mPh * PI / 180 * 4.665 * ((q(0, 0) * (1 - a) + q(1, 0) * a) * (1 - b) + (q(0, 1) * (1 - a) + q(1, 1) * a) * b)]; } },
+};
+const LENGTHS = ['mA', 'mB', 'mD', 'mDia', 'mDin', 'mPos'];
+/* the part's µm (and nm, degrees) → mm for the functions above */
+WO.maskSpec = props => {
+  const p = { kind: props.mKind, rot: +props.mRot || 0 };
+  const m = MK[p.kind]; if (!m) return null;
+  m.use.forEach(k => { p[k] = k === 'mZ' ? props[k] : +props[k] || 0; });
+  LENGTHS.forEach(k => { if (p[k] != null) p[k] *= 1e-3; });
+  if (p.mLam != null) p.mLam *= 1e-6;
+  return p;
+};
+const maskExt = p => { const m = MK[p.kind], e = m.ext ? m.ext(p) : [Infinity, Infinity], a = Math.abs(Math.cos(p.rot * PI / 180)), b = Math.abs(Math.sin(p.rot * PI / 180)), g = (u, v, s, t) => (s > 1e-9 ? u * s : 0) + (t > 1e-9 ? v * t : 0); return [g(e[0], e[1], a, b), g(e[0], e[1], b, a)]; };
+const applyMask = (F, p, x0, sx) => {
+  const m = MK[p.kind], N = F.N, c = N / 2, cr = Math.cos(p.rot * PI / 180), sr = Math.sin(p.rot * PI / 180), re = new Float64Array(N * N), im = new Float64Array(N * N); let pw = 0;
+  // pixel size along the mask's own axes
+  const px = Math.abs(cr) * F.dx + Math.abs(sr) * F.dy, py = Math.abs(sr) * F.dx + Math.abs(cr) * F.dy;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const X = sx * (i - c) * F.dx - x0, Y = (j - c) * F.dy, k = j * N + i, t = m.t(p, X * cr + Y * sr, Y * cr - X * sr, px, py, F.lam);
+    if (!t[0]) continue;
+    const a = t[0] * Math.cos(t[1]), b = t[0] * Math.sin(t[1]);
+    re[k] = F.re[k] * a - F.im[k] * b; im[k] = F.re[k] * b + F.im[k] * a;
+    pw += t[0] * (F.re[k] * F.re[k] + F.im[k] * F.im[k]);
+  }
+  return Object.assign({}, F, { re, im, passed: pw * F.dx * F.dy });          // passed: an edge pixel counts with its open share
+};
+/* share of a Gaussian beam's power (radius w, centre offset x0, mm) that a mask lets through */
+const tcache = new Map();
+WO.maskT = (p, w, x0 = 0, lam = 5e-4) => {
+  if (!p || !MK[p.kind].amp) return 1;
+  const key = JSON.stringify([p, +w.toPrecision(6), +x0.toPrecision(6)]);
+  if (tcache.has(key)) return tcache.get(key);
+  const e = maskExt(p), N = 256, h = 3 * w, hx = Math.min(h, e[0] + Math.abs(x0) + 1e-9), hy = Math.min(h, e[1]), F = applyMask(WO.gaussian(N, hx * 1.02, hy * 1.02, lam, w, 0), p, x0, 1), T = Math.min(1, F.passed);
+  if (tcache.size > 400) tcache.clear();
+  tcache.set(key, T); return T;
+};
+
+/* ---------- the traced path as a list of steps ---------- */
+const mul = (a, b) => ({ A: a.A * b.A + a.B * b.C, B: a.A * b.B + a.B * b.D, C: a.C * b.A + a.D * b.C, D: a.C * b.B + a.D * b.D });
+const I1 = { A: 1, B: 0, C: 0, D: 1 };
+const free = L => ({ A: 1, B: L, C: 0, D: 1 }), lens = f => ({ A: 1, B: 0, C: -1 / f, D: 1 });
+WO.paths = (doc, tr, detId) => {
+  const sc = doc.style.scale || 10, gm = doc.style.gaussMag || 10, tv = sc / gm, U = RNBX.util, V = U.v, O = RNBX.optics;
+  const det = doc.objects.find(o => o.id === detId); if (!det) return { paths: [] };
+  const all = tr.segments.filter(s => s.obj === detId && s.end === 'hit' && s.kind !== 'inside');
+  const rays = all.filter(s => s.ray).length, ends = all.filter(s => !s.ray && !s.ghost && s.P > 0).sort((a, b) => b.P - a.P), keep = ends.slice(0, 16), notes = [];
+  if (ends.length > keep.length) notes.push(`Only the ${keep.length} strongest of ${ends.length} beams are used.`);
+  const paths = keep.map(end => {
+    const chain = []; for (let s = end; s; s = s.parent == null ? null : tr.segments[s.parent]) { chain.unshift(s); if (s.restart) break; }
+    const st = chain[0], ev = []; let eff = 1;
+    chain.forEach((s, i) => {
+      const nx = chain[i + 1];
+      ev.push({ t: 'z', L: s.len * sc / (s.nm || 1) });
+      if (!nx) return;
+      const op = nx.op || {};
+      if (s.sf) ev.push({ t: 'ap', rx: s.sf.half * s.sf.cos * tv, ry: s.sf.half * tv, x0: s.sf.off * tv, name: s.sf.name, rim: true });
+      if (op.r) ev.push({ t: 'ap', rx: op.r * tv, ry: op.r * tv, x0: op.off * tv, name: op.name });
+      if (op.mask) ev.push({ t: 'mask', p: op.mask, x0: op.off * tv, name: op.name });
+      if (op.f) ev.push({ t: 'f', f: op.f });
+      if (op.z) ev.push({ t: 'z', L: op.z });
+      if (op.sq) ev.push({ t: 'sq' });
+      if (op.mir) ev.push({ t: 'flip' });
+      if (!op.r && s.P > 0) eff *= nx.P / s.P / (op.T || 1);
+    });
+    const lam = end.lambda * 1e-6, l0 = st.lambda * 1e-6;
+    let w, kap = 0;
+    if (st.q0) { w = O.qRadius(st.q0, l0, 1); const iq = O.cdiv({ re: 1, im: 0 }, st.q0); kap = iq.re; if ((st.M2 || 1) > 1) { w = O.qRadius(st.q0, l0, st.M2); } }
+    else w = Math.max(1e-4, Math.abs(st.w0 || 0.35) * tv);
+    const u = [-end.v[1], end.v[0]];
+    return { lam, l0, P: st.P * eff, w, kap, ev, key: end.src + '|' + U.round(end.lambda, 4), color: end.color || null, lambda: end.lambda, M2: st.M2 || 1, d: end.v, o: end.b, E: end.E || null, ph: 2 * PI * (end.opl0 + end.len * sc * (end.nm || 1)) / lam + (end.phx || 0), u };
+  });
+  if (paths.length) {                                               // the sensor plane: across the mean arrival direction, centred on the light
+    let W = 0, c = [0, 0], dm = [0, 0]; paths.forEach(p => { W += p.P; c = V.add(c, V.mul(p.o, p.P)); dm = V.add(dm, V.mul(p.d, p.P)); });
+    c = V.mul(c, 1 / W); dm = V.norm(dm); const t = [-dm[1], dm[0]];
+    paths.forEach(p => { p.y = V.dot(V.sub(p.o, c), t) * sc; p.sin = V.dot(p.d, t); delete p.o; delete p.d; delete p.u; });
+    if (paths.some(p => p.M2 > 1)) notes.push('A beam with M² above 1 is treated as a clean Gaussian of the same starting radius, so its real focus is larger.');
+  }
+  if (rays) notes.push('Ray bundles are geometrical and are left out.');
+  return { paths, notes };
+};
+
+/* ---------- one path: carry the field to the detector ----------
+   While nothing has cut the beam it stays an exact Gaussian (q); the grid starts at the first mask. */
+const cdiv = (a, b) => { const d = b.re * b.re + b.im * b.im; return { re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d }; };
+const invq = (w, kap, lam) => cdiv({ re: 1, im: 0 }, { re: kap, im: lam / (PI * w * w) });                  // q in the exp(+iπx²/λq) sense
+const abcdq = (q, M) => cdiv({ re: M.A * q.re + M.B, im: M.A * q.im }, { re: M.C * q.re + M.D, im: M.C * q.im });
+const qw = (q, lam) => { const i = cdiv({ re: 1, im: 0 }, q); return { w: Math.sqrt(lam / (PI * i.im)), kap: i.re }; };
+/* the field at the next plane from the state { F | q, P, M, ph }, on half-windows hx, hy (null: whatever holds the light) */
+const land = (st, N, hx, hy) => {
+  if (!st.F) {
+    const g = qw(abcdq(st.q, st.M), st.lam), den = { re: st.M.A * st.q.re + st.M.B, im: st.M.A * st.q.im }, amp = cdiv(den, st.q);    // u₂(0)/u₁(0) = 1/(A + B/q): carries the Gouy phase
+    const F = WO.gaussian(N, Math.min(hx || Infinity, 4.2 * g.w), Math.min(hy || Infinity, 4.2 * g.w), st.lam, g.w, g.kap, st.P);
+    const a = Math.atan2(-amp.im, amp.re), c = Math.cos(a), s = Math.sin(a);
+    for (let i = 0; i < F.re.length; i++) { F.im[i] = F.re[i] * s; F.re[i] *= c; }
+    return F;
+  }
+  if (hx && hy) return WO.propagate(st.F, st.M, 2 * hx, 2 * hy);
+  const F = WO.propagate(st.F, st.M, hx ? 2 * hx : null, hy ? 2 * hy : null), e = WO.extent(F), W = F.N * F.dx / 2, H = F.N * F.dy / 2;
+  const nx = Math.min(W, 1.6 * e.x + 4 * F.dx), ny = Math.min(H, 1.6 * e.y + 4 * F.dy);
+  return nx > 0.6 * W && ny > 0.6 * H ? F : WO.propagate(st.F, st.M, 2 * nx, 2 * ny);
+};
+WO.carry = (p, N) => {
+  let st = { q: invq(p.w, p.kap, p.l0), F: null, P: p.P, M: I1, lam: p.l0 }, sx = 1, cut = [], sinceZ = 0, last = null;
+  const stops = p.ev.map((e, i) => i);
+  for (const i of stops) {
+    const e = p.ev[i];
+    if (e.t === 'z') { if (!last) last = { st: Object.assign({}, st), L: 0 }; last.L += e.L; st.M = mul(free(e.L), st.M); continue; }
+    if (e.t === 'flip') { sx = -sx; continue; }
+    if (e.t === 'f') { st.M = mul(lens(e.f), st.M); last = null; continue; }
+    if (e.t === 'sq') {                                                  // second harmonic: the field squared, half the wavelength
+      if (!st.F) { const g = qw(abcdq(st.q, st.M), st.lam); st = { q: invq(g.w / Math.SQRT2, g.kap, st.lam / 2), F: null, P: st.P, M: I1, lam: st.lam / 2 }; }
+      else { const F = land(st, N), P0 = WO.power(F); for (let k = 0; k < F.re.length; k++) { const a = F.re[k], b = F.im[k]; F.re[k] = a * a - b * b; F.im[k] = 2 * a * b; } const g = Math.sqrt(P0 / (WO.power(F) || 1)); F.re.forEach((v, k) => { F.re[k] = v * g; F.im[k] *= g; }); F.lam = st.lam / 2; st = { F, P: P0, M: I1, lam: st.lam / 2 }; }
+      last = null; continue;
+    }
+    // something that cuts or shapes the field
+    const isAp = e.t === 'ap', g = st.F ? null : qw(abcdq(st.q, st.M), st.lam), x0 = e.x0;
+    if (isAp && g && Math.min(e.rx - Math.abs(x0), e.ry) > 3.2 * g.w) continue;                             // the rim is far outside the beam
+    const ext = isAp ? [e.rx, e.ry] : maskExt(e.p), roomFor = (v, o) => Number.isFinite(v) ? 3 * v + o : null;
+    const F0 = land(st, N, roomFor(ext[0], Math.abs(x0)), roomFor(ext[1], 0));
+    if (isAp && e.rim && st.F) { const f = WO.extent(F0, 0.9999); if (Math.min(e.rx - Math.abs(x0), e.ry) > f.x && e.ry > f.y) { continue; } }
+    const F = isAp ? applyMask(F0, { kind: 'oval', rot: 0, rx: e.rx, ry: e.ry }, x0, sx) : applyMask(F0, e.p, x0, sx);
+    if (!isAp) { const m = MK[e.p.kind], fine = m.fine ? m.fine(e.p, st.lam) : Infinity; if (fine < 2 * Math.max(F.dx, F.dy)) cut.push({ name: e.name, coarse: true, share: 1 }); }
+    const P1 = F.passed; cut.push({ name: e.name, share: st.P > 0 ? P1 / st.P : 0, rim: !!e.rim });
+    st = { F, P: P1, M: I1, lam: st.lam }; last = null;
+    if (!(P1 > 0)) break;
+  }
+  return { st, sx, cut, last };
+};
+MK.oval = { hidden: true, amp: true, use: [], ext: p => [p.rx, p.ry], t: (p, x, y, px, py) => { const r = Math.hypot(x / p.rx, y / p.ry), R = Math.hypot(x, y) || 1; return [r < 1e-9 ? 1 : edge(R / r - R, (px + py) / 2), 0]; } };
+
+/* ---------- the pattern at a detector ----------
+   { I (mW/mm², n × n, rows from the top), F (half field, mm), px, power, peak, … } */
+const cub = (t, w) => { w[0] = -t * (t - 1) * (t - 2) / 6; w[1] = (t + 1) * (t - 1) * (t - 2) / 2; w[2] = -(t + 1) * t * (t - 2) / 2; w[3] = (t + 1) * t * (t - 1) / 6; };
+const wa = new Float64Array(4), wb = new Float64Array(4), sv = [0, 0];
+const sample = (F, x, y) => {                                              // complex, cubic (Lagrange) between grid points
+  const N = F.N, u = x / F.dx + N / 2, v = y / F.dy + N / 2, i = Math.floor(u), j = Math.floor(v);
+  if (i < 1 || j < 1 || i >= N - 2 || j >= N - 2) return null;
+  cub(u - i, wa); cub(v - j, wb);
+  let r = 0, m = 0;
+  for (let q = 0; q < 4; q++) { const k = (j + q - 1) * N + i - 1; r += wb[q] * (wa[0] * F.re[k] + wa[1] * F.re[k + 1] + wa[2] * F.re[k + 2] + wa[3] * F.re[k + 3]); m += wb[q] * (wa[0] * F.im[k] + wa[1] * F.im[k + 1] + wa[2] * F.im[k + 2] + wa[3] * F.im[k + 3]); }
+  sv[0] = r; sv[1] = m; return sv;
+};
+WO.pattern = (plan, opt = {}) => {
+  const N = opt.N || 256, n = opt.n || 256, paths = plan.paths;
+  if (!paths.length) return null;
+  const runs = paths.map(p => { const c = WO.carry(p, N); return { p, c, F0: c.st.P > 0 ? land(c.st, N) : null }; }).filter(r => r.F0);
+  if (!runs.length) return { dark: true, cuts: paths.flatMap(p => WO.carry(p, 64).cut), n, F: 1, power: 0, I: new Float64Array(n * n), px: 2 / n, notes: plan.notes };
+  let H = 0;
+  runs.forEach(r => { const a = WO.extent(r.F0, 0.97), b = WO.extent(r.F0, 0.9), m = k => Math.min(1.6 * a[k], 2.2 * b[k]); H = Math.max(H, Math.abs(r.p.y) + m('x'), m('y')); });      // faint far side lobes do not set the view
+  if (opt.fov > 0) H = opt.fov / 2;
+  const px = 2 * H / n;
+  // now on a grid that fits the view
+  runs.forEach(r => { const h = H + Math.abs(r.p.y) + 4 * px; r.F = land(r.c.st, N, h, h); });
+  // beams of one source and wavelength add as fields, unless their fringes are finer than a pixel
+  const groups = [];
+  runs.sort((a, b) => b.c.st.P - a.c.st.P).forEach(r => {
+    const g = groups.find(q => q[0].p.key === r.p.key && Math.abs(q[0].p.sin - r.p.sin) * px < 0.5 * r.p.lam && (!q[0].p.E) === (!r.p.E));
+    if (g) g.push(r); else groups.push([r]);
+  });
+  const washed = groups.some((g, i) => groups.slice(0, i).some(q => q[0].p.key === g[0].p.key));
+  const I = new Float64Array(n * n), phase = new Float64Array(n * n), byLam = new Map();
+  groups.forEach((g, gi) => {
+    const ref = g[0].p.ph, part = byLam.get(g[0].p.lambda) || new Float64Array(n * n); byLam.set(g[0].p.lambda, part);
+    g.forEach(r => { const E = r.p.E; if (!E) r.e2 = [1, 0, 0, 0]; else { const a = Math.sqrt(E[0].re ** 2 + E[0].im ** 2 + E[1].re ** 2 + E[1].im ** 2) || 1; r.e2 = [E[0].re / a, E[0].im / a, E[1].re / a, E[1].im / a]; } });
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const X = -H + (i + 0.5) * px, Y = H - (j + 0.5) * px; let ar = 0, ai = 0, br = 0, bi = 0;
+      for (const r of g) {
+        const x = X - r.p.y, s = sample(r.F, r.c.sx * x, Y); if (!s) continue;
+        const ph = PI * (r.F.kx * x * x + r.F.ky * Y * Y) / r.p.lam + 2 * PI * r.p.sin * x / r.p.lam + (r.p.ph - ref), c = Math.cos(ph), q = Math.sin(ph), re = s[0] * c - s[1] * q, im = s[0] * q + s[1] * c, e = r.e2;
+        ar += re * e[0] - im * e[1]; ai += re * e[1] + im * e[0]; br += re * e[2] - im * e[3]; bi += re * e[3] + im * e[2];
+      }
+      const k = j * n + i, v = ar * ar + ai * ai + br * br + bi * bi; I[k] += v; part[k] += v;
+      if (!gi) phase[k] = Math.hypot(ar, ai) >= Math.hypot(br, bi) ? Math.atan2(ai, ar) : Math.atan2(bi, br);
+    }
+  });
+  const out = { I, phase, n, F: H, px, notes: (plan.notes || []).slice(), beams: runs.length, colours: [...byLam].map(([lambda, a]) => ({ lambda, I: a, color: runs.find(r => r.p.lambda === lambda).p.color })), cuts: runs[0].c.cut, sent: paths.reduce((s, p) => s + p.P, 0), power: runs.reduce((s, r) => s + r.c.st.P, 0) };
+  if (washed) out.notes.push('Some beams cross at such an angle that their fringes are finer than a pixel: they are added without fringes. Use a smaller field of view to see them.');
+  if (runs.some(r => r.c.cut.some(c => c.coarse))) out.notes.push('The mask has detail finer than the grid can hold. Raise the grid, or shrink the beam on the mask.');
+  out.cuts = out.cuts.filter(c => !c.coarse);
+  let pk = 0, at = 0, tot = 0, mx = 0, my = 0; I.forEach((v, k) => { if (v > pk) { pk = v; at = k; } tot += v; mx += v * (-H + (k % n + 0.5) * px); my += v * (H - (Math.floor(k / n) + 0.5) * px); });
+  let sx = 0, sy = 0; mx /= tot || 1; my /= tot || 1; I.forEach((v, k) => { sx += v * (-H + (k % n + 0.5) * px - mx) ** 2; sy += v * (H - (Math.floor(k / n) + 0.5) * px - my) ** 2; });
+  Object.assign(out, { peak: pk, at, seen: tot * px * px, d4x: 4 * Math.sqrt(sx / (tot || 1)), d4y: 4 * Math.sqrt(sy / (tot || 1)) });
+  // cuts through the centre of the pattern (a ring shows its dark middle), or through the brightest pixel if the centre lines miss the light
+  const mid = v => Math.max(0, Math.min(n - 1, Math.round((v + H) / px - 0.5)));
+  let row = n - 1 - mid(my), col = mid(mx), top = 0; for (let i = 0; i < n; i++) top = Math.max(top, I[row * n + i], I[i * n + col]);
+  if (top < 0.5 * pk) { row = Math.floor(at / n); col = at % n; }
+  out.cx = Array.from({ length: n }, (_, i) => I[row * n + i]); out.cy = Array.from({ length: n }, (_, j) => I[(n - 1 - j) * n + col]); out.axis = Array.from({ length: n }, (_, i) => -H + (i + 0.5) * px);
+  const fw = a => { const tp = Math.max(...a), h = tp / 2, m = a.indexOf(tp); let l = m, r = m; while (l > 0 && a[l - 1] >= h) l--; while (r < n - 1 && a[r + 1] >= h) r++; const L = l > 0 ? l - (a[l] - h) / (a[l] - a[l - 1]) : l, R = r < n - 1 ? r + (a[r] - h) / (a[r] - a[r + 1]) : r; return (R - L) * px; };
+  out.fwx = fw(out.cx); out.fwy = fw(out.cy);
+  return out;
+};
+
+/* ---------- along the beam ----------
+   |E|² in the table plane from the last lens or mask to the detector (strongest beam) */
+WO.along = (plan, opt = {}) => {
+  if (!plan.paths.length) return null;
+  const N = opt.N || 256, nz = opt.nz || 160, nx = opt.nx || 128, p = plan.paths[0], c = WO.carry(p, N);
+  if (!c.last || !(c.last.L > 0) || !(c.st.P > 0)) return null;
+  const st = c.last.st, L = c.last.L, lam = st.lam, at = z => Object.assign({}, st, { M: mul(free(z), st.M) });
+  const e = [0, 0.5, 1].map(k => WO.extent(land(at(Math.max(1e-6, k * L)), N), 0.97)), H = opt.half || 1.3 * Math.min(Math.max(...e.map(q => q.x)), 4 * Math.max(e[0].x, e[2].x)), I = new Float64Array(nz * nx);
+  let Fy = null;                                                            // spectrum over y, once
+  for (let k = 0; k < nz; k++) {
+    const s = at(Math.max(1e-6, (k + 0.5) / nz * L));
+    if (!s.F) { const g = qw(abcdq(s.q, s.M), lam), a = 2 * s.P / (PI * g.w * g.w); for (let i = 0; i < nx; i++) { const x = -H + (i + 0.5) * 2 * H / nx; I[i * nz + k] = a * Math.exp(-2 * x * x / (g.w * g.w)); } continue; }
+    const F = s.F, Mx = after(F, s.M)(F.kx), My = after(F, s.M)(F.ky), re = new Float64Array(N), im = new Float64Array(N), c0 = N / 2;
+    if (useCollins(N, F.dy, My, lam)) {
+      const g = F.dy / Math.sqrt(lam * Math.abs(My.B));
+      for (let j = 0; j < N; j++) { const y = (j - c0) * F.dy, ph = PI * My.A * y * y / (lam * My.B), a = g * Math.cos(ph), b = g * Math.sin(ph); for (let i = 0; i < N; i++) { const q = j * N + i; re[i] += F.re[q] * a - F.im[q] * b; im[i] += F.re[q] * b + F.im[q] * a; } }
+    } else {
+      if (!Fy) { const T = czt(N, 1 / N), a = new Float64Array(N), b = new Float64Array(N); Fy = { re: new Float64Array(N * N), im: new Float64Array(N * N) }; for (let i = 0; i < N; i++) { for (let j = 0; j < N; j++) { a[j] = F.re[j * N + i]; b[j] = F.im[j * N + i]; } T(a, b); for (let j = 0; j < N; j++) { Fy.re[j * N + i] = a[j]; Fy.im[j * N + i] = b[j]; } } }
+      const g = 1 / (N * Math.sqrt(Math.abs(My.A))), df = 1 / (N * F.dy);
+      for (let j = 0; j < N; j++) { const f = (j - c0) * df, ph = -PI * lam * My.B / My.A * f * f, a = g * Math.cos(ph), b = g * Math.sin(ph); for (let i = 0; i < N; i++) { const q = j * N + i; re[i] += Fy.re[q] * a - Fy.im[q] * b; im[i] += Fy.re[q] * b + Fy.im[q] * a; } }
+    }
+    const d2 = Math.min(2 * H, maxWindow(N, F.dx, Mx, lam)) / N; axis(N, F.dx, Mx, lam, d2)(re, im);
+    for (let i = 0; i < nx; i++) { const x = c.sx * (-H + (i + 0.5) * 2 * H / nx), u = x / d2 + c0, a = Math.floor(u); if (a < 0 || a >= N - 1) continue; const f = u - a, v = q => re[q] * re[q] + im[q] * im[q]; I[i * nz + k] = v(a) * (1 - f) + v(a + 1) * f; }
+  }
+  return { I, nz, nx, L, H };
+};
+})();
+
+</script>
+<script>
 /* js/engine/tracer.js */
 /* ═══════════════════════════════════════════════════════════
    RNBeamX — engine/tracer.js
@@ -4297,6 +4688,7 @@ function exitBox(o, d, box) {
 
 const phaseOf = ray => 2 * Math.PI * ray.opl / (ray.lambda * 1e-6) + (ray.phx || 0);
 
+const RIM = { lens: 'lens rim', iface: 'lens rim', mirror: 'mirror edge', dichroic: 'mirror edge' };        // round parts whose edge can clip the beam
 RNBX.trace = function trace(doc) {
   const { surfaces, vertical, sources, fibers, scale } = buildScene(doc);
   const W = doc.page.width, H = doc.page.height, M = 4;
@@ -4314,7 +4706,9 @@ RNBX.trace = function trace(doc) {
   let guard = 0;
 
   // tS: direction of the surface a ray starts on (set through `base`), so its drawn beam is cut along that surface
-  const child = (ray, patch) => Object.assign({}, ray, { depth: ray.depth + 1, tS: null }, patch);
+  // op: what the element did to the beam's shape, for the wave-optics calculation (f: focal length in mm, r / mask: aperture or
+  // mask with its offset from the beam, mir: mirror image, z: a path inside it in mm, sq: frequency doubled); restart: a new beam
+  const child = (ray, patch) => Object.assign({}, ray, { depth: ray.depth + 1, tS: null, op: null, restart: false }, patch);
   // does the beam cross a polarisation element against the element's own forward direction (its local +x)?
   const backThrough = (s, d, vert) => !vert && s.obj && V.dot(d, U.dirToWorld(s.obj, [1, 0])) < 0;
   const record = (obj, ray) => {
@@ -4389,7 +4783,11 @@ RNBX.trace = function trace(doc) {
       if (V.dot(nn, s.n) < 0) nn = V.mul(nn, -1);
       s = Object.assign({}, s, { n: nn });
     }
-    const refl = () => vert ? { vz: -ray.vz } : { d: V.reflect(d, s.n) };
+    const refl = () => vert ? { vz: -ray.vz } : { d: V.reflect(d, s.n), op: { mir: true } };
+    const offset = () => vert ? 0 : V.dot(V.sub(s.c, hit), V.perp(d));                 // the element's centre, across the arriving beam
+    // a mask (diffraction part or SLM pattern): the share of the beam's power that it lets through
+    const wmask = s.mask && RNBX.waveoptics ? RNBX.waveoptics.maskSpec(s.mask) : null;
+    const maskOf = () => { const wr = base.q ? O.qRadius(base.q, ray.lambda * 1e-6, ray.M2 || 1) : Math.max(1e-4, Math.abs(base.w) * scale / gMag), off = offset(); return { mask: wmask, off, T: RNBX.waveoptics.maskT(wmask, wr, off * scale / gMag, ray.lambda * 1e-6), name: 'mask' }; };
     const cosi = vert ? 1 : Math.abs(V.dot(d, s.n));
     const w = base.w;
     // the beam as it arrives at this surface (q, path length) — not as it left the last one
@@ -4399,10 +4797,12 @@ RNBX.trace = function trace(doc) {
     switch (s.kind) {
       case 'mirror': {
         const R = s.R == null ? 1 : s.R;
-        let patch = refl(), dw = ray.dw, q = {};
+        let patch = refl(), dw = ray.dw, q = {}, Tm = 1;
+        if (s.f || wmask) patch.op = Object.assign({ mir: !vert }, s.f ? { f: +s.f } : {}, wmask ? maskOf() : {});
+        if (wmask) Tm = patch.op.T;
         if (s.f) { const f = s.f / scale; if (!vert) patch.d = lensDeflect(patch.d, s, hit, f); dw = dw - w / f; q = lensQ(f); }
         const piezo = (s.obj.props.piezo || 0) * 2e-6;   // nm → mm, double pass
-        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       }
       case 'splitter': {
@@ -4439,7 +4839,7 @@ RNBX.trace = function trace(doc) {
         const f = (s.f || 100) / scale;
         const gh = ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert);
         if (gh) out.push(gh.g);
-        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f })));
+        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } })));
         break;
       }
       case 'waveplate': {
@@ -4507,7 +4907,7 @@ RNBX.trace = function trace(doc) {
           if (P > ray.P0 * 1e-6) out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), inside: ray.inside, P, E })));
           break;
         }
-        if (!td) { const fc = O.fresnelC(Math.abs(V.dot(d, facing)), n1, n2); out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), inside: ray.inside, E: ray.E ? [C.mul(ray.E[0], fc.rp), C.mul(ray.E[1], fc.rs)] : null }))); break; }
+        if (!td) { const fc = O.fresnelC(Math.abs(V.dot(d, facing)), n1, n2); out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), op: { mir: true }, inside: ray.inside, E: ray.E ? [C.mul(ray.E[0], fc.rp), C.mul(ray.E[1], fc.rs)] : null }))); break; }
         let tPatch = {};
         if (ghosts) {
           const fr = O.fresnel(Math.abs(V.dot(d, facing)), n1, n2);
@@ -4537,7 +4937,7 @@ RNBX.trace = function trace(doc) {
         const dw = (n1 * ray.dw - w * Pw) / n2;
         let qp = {};
         if (qa) { const Cq = -Pw / scale / n2, Dq = n1 / n2; qp = { q: O.cdiv(qa, { re: Cq * qa.re + Dq, im: Cq * qa.im }) }; }
-        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, nmed: n2, glass: n2 > 1.0001, gmat: (fwd ? s.matB : s.matA) === 'air' ? null : (fwd ? s.matB : s.matA) })));
+        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, op: Pw ? { f: scale / Pw } : null, nmed: n2, glass: n2 > 1.0001, gmat: (fwd ? s.matB : s.matA) === 'air' ? null : (fwd ? s.matB : s.matA) })));
         break;
       }
       case 'aom': {
@@ -4554,7 +4954,7 @@ RNBX.trace = function trace(doc) {
         if (eta > 0) {
           const E = ray.E ? O.scaleJ([C.scale(ray.E[1], -1), ray.E[0]], Math.sqrt(eta)) : null;
           const L2 = ray.lambda / (s.harmonic || 2);
-          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
+          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
         }
         break;
       }
@@ -4563,7 +4963,7 @@ RNBX.trace = function trace(doc) {
         if (T > 0) out.push(child(ray, Object.assign({}, base, { P: ray.P * T, E: O.scaleJ(ray.E, Math.sqrt(T)) })));
         else record(s.obj, rayAt);
         if (s.emit && !ray.emitted) {
-          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
+          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
           const qBack = qa ? { q: { re: -qa.re, im: qa.im } } : {};
           if (s.emitDir !== 'forward') out.push(child(ray, Object.assign({}, base, em, qBack, vert ? { vz: -ray.vz } : { d: V.mul(d, -1) }, { dw: -ray.dw, last: -1, ignore: s.obj.id })));
           if (s.emitDir === 'forward' || s.emitDir === 'both') out.push(child(ray, Object.assign({}, base, em)));
@@ -4575,7 +4975,7 @@ RNBX.trace = function trace(doc) {
         const outs = (s.outs ? s.outs(ray.lambda) : []).filter(o => o.frac > 0 && o.lambda > 0);
         const used = Math.min(1, outs.reduce((a, o) => a + o.frac, 0));
         if (used < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - used), E: O.scaleJ(ray.E, Math.sqrt(1 - used)) })));
-        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
+        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
         break;
       }
       case 'circulator': {
@@ -4599,7 +4999,7 @@ RNBX.trace = function trace(doc) {
         const L = Math.abs(2 * h);
         segments.push(seg(Object.assign({}, ray, { w: w, dw: 0 }), hit, pOut, L, 'inside', 'hit', base.s, base.opl));
         const piezo = (s.obj.props.piezo || 0) * 2e-6;
-        out.push(child(ray, Object.assign({}, base, { o: pOut, d: V.mul(d, -1), s: base.s + L, opl: base.opl + L * scale + piezo, phx: ray.phx + Math.PI, last: ctx.index })));
+        out.push(child(ray, Object.assign({}, base, { o: pOut, d: V.mul(d, -1), s: base.s + L, opl: base.opl + L * scale + piezo, op: { z: L * scale }, phx: ray.phx + Math.PI, last: ctx.index })));
         break;
       }
       case 'aperture': {
@@ -4608,7 +5008,7 @@ RNBX.trace = function trace(doc) {
         if (h > r) { record(s.obj, rayAt); break; }
         const nw = Math.abs(w) > r ? Math.sign(w) * r : w;
         const P = Math.abs(w) > r ? ray.P * Math.pow(r / Math.abs(w), 2) : ray.P;
-        out.push(child(ray, Object.assign({}, base, { w: nw, P })));
+        out.push(child(ray, Object.assign({}, base, { w: nw, P, op: { r, off: offset(), name: 'aperture' } })));
         break;
       }
       case 'fiberIn': {
@@ -4646,7 +5046,7 @@ RNBX.trace = function trace(doc) {
           s: base.s + (link.props.length || 40), opl: base.opl + (link.props.length || 40) * scale * 1.45,
           P: ray.P * eff, E: keepPol ? O.scaleJ(ray.E, Math.sqrt(eff)) : null,
           w: wOut, dw: Math.tan(U.rad(port.div != null ? port.div : target.props.divergence || 0)) * ft.wk, inside: null, nmed: 1,
-          q: gauss ? startQ({ w: wOut }, ray.lambda, ft.m2) : null, M2: ft.m2,
+          q: gauss ? startQ({ w: wOut }, ray.lambda, ft.m2) : null, M2: ft.m2, restart: true,
         }));
         break;
       }
@@ -4676,7 +5076,7 @@ RNBX.trace = function trace(doc) {
         const Ltot = L1 + Lz;
         out.push(child(ray, {
           o: c, d: dOut, z: z1, vz: 0, s: base.s + Ltot, opl: base.opl + Ltot * scale, w: w + ray.dw * Ltot, last: -1, ignore: s.obj.id,
-          q: qa ? O.qProp(qa, Ltot * scale) : null, phx: ray.phx + 2 * Math.PI, inside: null,
+          q: qa ? O.qProp(qa, Ltot * scale) : null, op: { z: Ltot * scale }, phx: ray.phx + 2 * Math.PI, inside: null,
         }));
         break;
       }
@@ -4762,6 +5162,7 @@ RNBX.trace = function trace(doc) {
         break;
       }
       case 'pass':
+        if (wmask) { const m = maskOf(); out.push(child(ray, Object.assign({}, base, { P: ray.P * m.T, E: O.scaleJ(ray.E, Math.sqrt(m.T)), op: m }))); break; }
         out.push(child(ray, Object.assign({}, base, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       case 'absorb':
@@ -4775,6 +5176,7 @@ RNBX.trace = function trace(doc) {
       a, b, len, s0: s0 == null ? ray.s : s0, opl0: opl0 == null ? ray.opl : opl0, lambda: ray.lambda, P: ray.P, P0: ray.P0,
       E: ray.E, w0: ray.w, dw: ray.dw, q0: ray.q || null, M2: ray.M2 || 1, nmed: ray.nmed || 1,
       src: ray.src, color: ray.color, pulsed: ray.pulsed, emitted: !!ray.emitted, ghost: !!ray.ghost, ray: !!ray.ray, pu: ray.pu, fan: ray.fan,
+      v: ray.d, phx: ray.phx || 0, op: ray.op || null, restart: !!ray.restart, parent: ray.seg == null ? null : ray.seg,
       kind, end, za: za == null ? (ray.z || 0) : za, zb: zb == null ? (ray.z || 0) : zb, vertical: kind === 'vertical',
     };
   }
@@ -4795,7 +5197,8 @@ RNBX.trace = function trace(doc) {
       const zEnd = best ? best.v.zc : ray.vz > 0 ? ray.z + ZMAX : -bh;
       const L = Math.abs(zEnd - ray.z);
       segments.push(seg(ray, ray.o, ray.o, L, 'vertical', best ? 'hit' : ray.vz > 0 ? 'open' : 'hit', null, null, ray.z, zEnd));
-      if (best) segments[segments.length - 1].obj = best.v.obj._group || best.v.obj.id;
+      ray.seg = segments.length - 1;
+      if (best) segments[ray.seg].obj = best.v.obj._group || best.v.obj.id;
       if (!best) continue;
       const w = ray.w + ray.dw * L;
       const base = { o: ray.o, z: zEnd, s: ray.s + L, opl: ray.opl + L * scale * (ray.nmed || 1), w, ignore: best.v.obj.id, last: -1, q: ray.q ? O.qProp(ray.q, L * scale) : null };
@@ -4824,8 +5227,12 @@ RNBX.trace = function trace(doc) {
     // the surface direction at both ends, so the drawing can cut the beam exactly along mirrors and faces
     const tEnd = best ? (surfaces[bi].arcC ? V.perp(V.norm(V.sub(end, surfaces[bi].arcC))) : surfaces[bi].t) : null;
     const sg = seg(ray, ray.o, end, len, ray.inside ? 'inside' : 'beam', best ? 'hit' : 'open');
-    sg.tA = ray.tS || null; sg.tB = tEnd; if (best) sg.obj = surfaces[bi].obj._group || surfaces[bi].obj.id;
-    segments.push(sg);
+    sg.tA = ray.tS || null; sg.tB = tEnd; sg.nm = ray.inside || ray.glass ? (ray.nmed || 1) : 1;
+    if (best) {
+      const f = surfaces[bi]; sg.obj = f.obj._group || f.obj.id;
+      if (RIM[f.kind]) sg.sf = { half: V.dist(f.a, f.b) / 2, cos: Math.abs(V.dot(ray.d, V.norm(V.perp(V.sub(f.b, f.a))))), off: V.dot(V.sub(V.mul(V.add(f.a, f.b), 0.5), end), V.perp(ray.d)), name: RIM[f.kind] };
+    }
+    segments.push(sg); ray.seg = segments.length - 1;
     if (!best) continue;
 
     const s = surfaces[bi];
@@ -5026,7 +5433,7 @@ const meetsLight = o => {
   if (!d || d.source || d.annotation || d.connection || !d.optics) return false;
   if (d.category === 'Detectors') return o.type !== 'beamdump' && o.type !== 'powermeter';
   let s = []; try { s = d.optics(o.props) || []; } catch (e) { /* parts that need the scene are left out */ }
-  return s.some(q => !['absorb', 'pass', 'aperture'].includes(q.kind));
+  return s.some(q => q.mask || !['absorb', 'pass', 'aperture'].includes(q.kind));
 };
 /* optics and detectors that no beam reaches, and how near the closest of them is missed (drawn mm) */
 const unlit = (doc, tr) => {
@@ -5514,11 +5921,12 @@ lib.P = {
   { key: 'showImage', label: 'Show what it records', type: 'bool', hint: 'Draws the light arriving here beside the part, computed from the traced beams: spot positions, beam size (Gaussian model) and interference fringes between beams from the same source.' },
   { key: 'imgSide', label: 'Image position', type: 'select', options: [['right', 'Right'], ['left', 'Left'], ['above', 'Above'], ['below', 'Below']], show: p => p.showImage },
   { key: 'imgSize', label: 'Image size', type: 'number', unit: 'mm', min: 4, max: 80, step: 0.5, show: p => p.showImage },
+  { key: 'imgModel', label: 'Calculated with', type: 'select', options: [['spots', 'Beam spots (fast)'], ['wave', 'Wave optics (diffraction)']], show: p => p.showImage, hint: 'Wave optics carries the field through every lens, aperture, mask and phase plate on the way: diffraction, clipping, aberrations and fringes.' },
   { key: 'imgFov', label: 'Field of view (0 = automatic)', type: 'number', unit: 'mm', min: 0, max: 200, step: 0.01, show: p => p.showImage },
   { key: 'imgMap', label: 'Colours', type: 'select', options: [['beam', 'Beam colour'], ['gray', 'Greyscale'], ['viridis', 'Viridis']], show: p => p.showImage },
 ],
 };
-lib.SENSOR_DEFAULTS = { showImage: false, imgSide: 'right', imgSize: 14, imgFov: 0, imgMap: 'beam' };
+lib.SENSOR_DEFAULTS = { showImage: false, imgSide: 'right', imgSize: 14, imgFov: 0, imgMap: 'beam', imgModel: 'spots' };
 })();
 
 </script>
@@ -6035,7 +6443,7 @@ lib.register({
     }
     return s + face + H.line(S, 0, -p.w / 2, 0, p.w / 2, '', 1.2);
   },
-  optics: p => [{ kind: p.transmit ? 'pass' : 'mirror', a: [0, -p.w / 2], b: [0, p.w / 2], R: p.R }],
+  optics: p => [{ kind: p.transmit ? 'pass' : 'mirror', a: [0, -p.w / 2], b: [0, p.w / 2], R: p.R, mask: p.mKind && p.mKind !== 'none' ? p : null }],
   solid: (p, bh) => [{ kind: 'box', x: [0, p.t], y: [-p.w / 2, p.w / 2], z: [bh - p.w * 0.4, bh + p.w * 0.4], mat: p.transmit ? { color: '#9fb0c6', alpha: 0.55 } : 'dark' }, { kind: 'box', x: [-0.12, 0], y: [-p.w / 2 + 0.5, p.w / 2 - 0.5], z: [bh - p.w * 0.35, bh + p.w * 0.35], mat: 'mirror' }],
   mount: true,
 });
@@ -6406,6 +6814,63 @@ lib.register({
   },
   optics: p => [{ kind: 'aperture', a: [0, -p.d / 2], b: [0, p.d / 2], r: p.r }],
   solid: (p, bh) => [{ kind: 'box', x: [-p.t / 2, p.t / 2], y: [-p.d / 2, -p.r], z: [bh - p.d / 2, bh + p.d / 2], mat: 'anod' }, { kind: 'box', x: [-p.t / 2, p.t / 2], y: [p.r, p.d / 2], z: [bh - p.d / 2, bh + p.d / 2], mat: 'anod' }],
+});
+
+/* ---------- masks and phase plates (engine/waveoptics.js works out what they do) ---------- */
+const MZ = [['defocus', 'Defocus'], ['astig', 'Astigmatism'], ['coma', 'Coma'], ['trefoil', 'Trefoil'], ['spherical', 'Spherical aberration']];
+const uses = k => p => { const m = RNBX.waveoptics && RNBX.waveoptics.MASKS[p.mKind]; return !!(m && m.use.includes(k)); };
+const maskParams = kinds => [
+  { key: 'mKind', label: 'Pattern', type: 'select', options: () => kinds(), hint: 'Sizes are real ones on the beam. See the result with Lab ▸ Wave optics, or with “Show what it records” on a camera or screen.' },
+  { key: 'mA', label: 'Slit width', type: 'number', unit: 'µm', min: 0.5, max: 50000, step: 5, show: uses('mA'), animatable: true },
+  { key: 'mB', label: 'Height', type: 'number', unit: 'µm', min: 0.5, max: 50000, step: 5, show: uses('mB') },
+  { key: 'mD', label: 'Spacing (period)', type: 'number', unit: 'µm', min: 1, max: 50000, step: 5, show: uses('mD'), animatable: true },
+  { key: 'mN', label: 'Number of slits', type: 'number', min: 1, max: 200, step: 1, show: uses('mN') },
+  { key: 'mDia', label: 'Diameter', type: 'number', unit: 'µm', min: 1, max: 50000, step: 10, show: uses('mDia'), animatable: true },
+  { key: 'mDin', label: 'Inner diameter', type: 'number', unit: 'µm', min: 0, max: 50000, step: 10, show: uses('mDin') },
+  { key: 'mPos', label: 'Edge position', type: 'number', unit: 'µm', min: -50000, max: 50000, step: 10, show: uses('mPos'), animatable: true },
+  { key: 'mPh', label: 'Phase depth', type: 'number', unit: '°', min: 0, max: 3600, step: 5, show: uses('mPh'), animatable: true, hint: '360° = one wavelength' },
+  { key: 'mL', label: 'Vortex charge', type: 'number', min: -20, max: 20, step: 1, show: uses('mL') },
+  { key: 'mCone', label: 'Deflection towards the axis', type: 'number', unit: 'mrad', min: -100, max: 100, step: 0.5, show: uses('mCone'), hint: 'for a glass axicon: (n − 1) × base angle' },
+  { key: 'mF', label: 'Focal length', type: 'number', unit: 'mm', min: 1, max: 10000, step: 5, show: uses('mF') },
+  { key: 'mLam', label: 'Design wavelength', type: 'number', unit: 'nm', min: 10, max: 20000, step: 1, show: uses('mLam') },
+  { key: 'mZ', label: 'Aberration', type: 'select', options: MZ, show: uses('mZ') },
+  { key: 'mW', label: 'Size (RMS)', type: 'number', unit: 'waves', min: -5, max: 5, step: 0.01, show: uses('mW'), animatable: true },
+  { key: 'mSeed', label: 'Random pattern no.', type: 'number', min: 1, max: 9999, step: 1, show: uses('mSeed') },
+  { key: 'mRot', label: 'Turned about the beam', type: 'number', unit: '°', min: -180, max: 180, step: 1, show: p => p.mKind && p.mKind !== 'none', hint: '0° = slits side by side in the table plane', animatable: true },
+];
+const MASK_DEFAULTS = { mA: 100, mB: 100, mD: 300, mN: 5, mDia: 500, mDin: 300, mPos: 0, mPh: 180, mL: 1, mCone: 2, mF: 200, mLam: 532, mZ: 'spherical', mW: 0.1, mSeed: 1, mRot: 0 };
+const kindsOf = f => Object.entries(RNBX.waveoptics.MASKS).filter(([, m]) => !m.hidden && f(m)).map(([k, m]) => [k, m.name]);
+{ const slm = lib.get('slm'); slm.params.push(...maskParams(() => [['none', 'None (acts as a mirror or window)']].concat(kindsOf(m => !m.amp)))); Object.assign(slm.defaults, MASK_DEFAULTS, { mKind: 'none' }); }
+lib.register({
+  type: 'dmask', name: 'Diffraction mask / phase plate', abbr: 'DM', category: 'Filters & dispersion', keywords: 'diffraction mask slit double slit young pinhole aperture phase plate vortex spiral axicon bessel zone plate knife edge aberration zernike speckle wave optics fresnel fraunhofer airy',
+  defaults: Object.assign({ d: 9, t: 0.8, mKind: 'double' }, MASK_DEFAULTS),
+  params: [P.diameter(9), P.thick(0.8), ...maskParams(() => kindsOf(() => true))],
+  variants: [
+    { name: 'Double slit', abbr: 'DS', props: { mKind: 'double' }, keywords: 'young interference' },
+    { name: 'Single slit (diffraction)', abbr: 'S', props: { mKind: 'slit' }, keywords: 'sinc fraunhofer' },
+    { name: 'Round hole (diffraction)', abbr: 'PH', props: { mKind: 'circle' }, keywords: 'airy disc pinhole fresnel' },
+    { name: 'Vortex phase plate', abbr: 'VPP', props: { mKind: 'vortex' }, keywords: 'orbital angular momentum oam laguerre doughnut spiral' },
+    { name: 'Axicon phase plate', abbr: 'AX', props: { mKind: 'axicon' }, keywords: 'bessel beam cone' },
+    { name: 'Zone plate', abbr: 'ZP', props: { mKind: 'zone', mDia: 5000 }, keywords: 'fresnel lens focus' },
+    { name: 'Aberration plate', abbr: 'AB', props: { mKind: 'zernike', mDia: 5000 }, keywords: 'zernike coma spherical astigmatism strehl' }],
+  snap: 'perp', mount: true, labelPos: [0, 7],
+  bbox: p => [-p.t / 2, -p.d / 2, p.t / 2, p.d / 2],
+  draw(p, S) {
+    const m = RNBX.waveoptics.MASKS[p.mKind] || {}, h = p.d / 2, t = p.t;
+    if (!m.amp || p.mKind === 'zernike') {                                      // a phase plate: glass with a stepped relief
+      let s = H.rect(S, -t / 2, -h, t, p.d, S.fill('glass'), 'rx="0.15"');
+      for (let i = 0; i < 6; i++) s += `<rect x="${n(t / 2)}" y="${n(-h * 0.7 + i * h * 1.4 / 6)}" width="${n(0.12 + 0.12 * (i % 3))}" height="${n(h * 1.4 / 6)}" fill="${U.mix('#2a3b55', '#c9d6ea', (i % 3) / 2)}" stroke="none"/>`;
+      return s;
+    }
+    // an opaque plate with openings where the pattern has them (not to scale)
+    const gaps = { slit: [[0, 0.5]], double: [[-0.75, 0.32], [0.75, 0.32]], pinholes: [[-0.75, 0.32], [0.75, 0.32]], circle: [[0, 0.7]], rect: [[0, 0.7]], ring: [[-0.9, 0.35], [0.9, 0.35]], stop: [[-1.9, 1.3], [1.9, 1.3]], knife: [[h / 2, h / 2]], multi: [-2, -1, 0, 1, 2].map(k => [k * 0.8, 0.2]), zone: [[0, 0.6], [-1.3, 0.25], [1.3, 0.25], [-2.1, 0.16], [2.1, 0.16]] }[p.mKind] || [[0, 0.5]];
+    const cuts = gaps.map(([c, w]) => [Math.max(-h, c - w), Math.min(h, c + w)]).sort((a, b) => a[0] - b[0]);
+    let s = '', y = -h;
+    cuts.concat([[h, h]]).forEach(([a, b]) => { if (a - y > 0.02) s += H.rect(S, -t / 2, y, t, a - y, S.fill('black')); y = b; });
+    return s;
+  },
+  optics: p => [{ kind: 'pass', a: [0, -p.d / 2], b: [0, p.d / 2], mask: p }],
+  solid: (p, bh) => [{ kind: 'cyl', x: [-p.t / 2, p.t / 2], r: [p.d / 2, p.d / 2], mat: (RNBX.waveoptics.MASKS[p.mKind] || {}).amp && p.mKind !== 'zernike' ? 'anod' : 'glass' }],
 });
 
 /* ================= Modulators & nonlinear ================= */
@@ -15585,6 +16050,34 @@ SN.png = (B, p, colHex) => {
   return out;
 };
 
+/* colours of an intensity map: scale 'lin' or 'log' (40 dB), map as for the spots */
+SN.paint = (img, w, h, value, map, colHex) => {
+  const col = hex2rgb(colHex), M = map === 'gray' ? MAPS.gray : map === 'viridis' ? MAPS.viridis : null, D = img.data;
+  const dim = [[0, 0, 0], col], hot = [col, col.map(c => c + (255 - c) * 0.85)];
+  for (let i = 0; i < w * h; i++) { const t = value(i), c = M ? lerpMap(M, t) : t < 0.75 ? lerpMap(dim, t / 0.75) : lerpMap(hot, (t - 0.75) / 0.25); D[i * 4] = c[0]; D[i * 4 + 1] = c[1]; D[i * 4 + 2] = c[2]; D[i * 4 + 3] = 255; }
+};
+/* the wave-optics image (render of WO.pattern), kept while the beams, masks and view stay the same */
+const wcache = new Map();
+SN.waveUrl = (r, { map = 'beam', log = false, colour } = {}) => {
+  if (typeof document === 'undefined') return '';
+  const N = r.n, cv = document.createElement('canvas'); cv.width = cv.height = N;
+  const ctx = cv.getContext('2d'), im = ctx.createImageData(N, N), tone = (v, m) => { const t = m > 0 ? v / m : 0; return log ? Math.max(0, 1 + Math.log10(Math.max(t, 1e-9)) / 4) : t; };
+  if (r.colours && r.colours.length > 1 && map === 'beam') {                         // several wavelengths: mix their colours
+    const cs = r.colours.map(c => ({ I: c.I, rgb: hex2rgb(colour(c)) })); let m = 0; for (let i = 0; i < N * N; i++) m = Math.max(m, r.I[i]);
+    for (let i = 0; i < N * N; i++) { let q = [0, 0, 0]; const t = tone(r.I[i], m); cs.forEach(c => { const f = r.I[i] > 0 ? c.I[i] / r.I[i] * t : 0; q = q.map((v, k) => v + f * c.rgb[k]); }); const mx = Math.max(255, ...q); q.forEach((v, k) => { im.data[i * 4 + k] = v * 255 / mx; }); im.data[i * 4 + 3] = 255; }
+  } else SN.paint(im, N, N, i => tone(r.I[i], r.peak), map, r.colours && r.colours[0] ? colour(r.colours[0]) : '#ff3030');
+  ctx.putImageData(im, 0, 0); return cv.toDataURL('image/png');
+};
+SN.wave = (doc, trace, o) => {
+  const WO = RNBX.waveoptics, plan = WO.paths(doc, trace, o.id), p = o.props; if (!plan.paths.length) return null;
+  const colour = c => lib.colorOf(doc, c.lambda, c.color), tidy = (k, v) => typeof v === 'number' ? +v.toPrecision(9) : v, turn = plan.paths.map(q => Object.assign({}, q, { ph: U.round((q.ph - plan.paths[0].ph) % (2 * Math.PI), 3) }));
+  const key = JSON.stringify([turn, p.imgFov || 0, p.imgMap || 'beam', plan.paths.map(colour)], tidy);
+  if (wcache.has(key)) return wcache.get(key);
+  const r = WO.pattern(plan, { N: 256, n: 192, fov: p.imgFov || 0 }), out = r && { F: r.F, dark: !!r.dark, url: r.dark ? '' : SN.waveUrl(r, { map: p.imgMap, colour }) };
+  if (wcache.size > 40) wcache.delete(wcache.keys().next().value);
+  wcache.set(key, out); return out;
+};
+
 const fmtLen = mm => mm >= 1 ? U.fmt(mm, mm >= 10 ? 1 : 2) + ' mm' : mm >= 0.001 ? U.fmt(mm * 1000, mm >= 0.01 ? 0 : 1) + ' µm' : U.fmt(mm * 1e6, 0) + ' nm';
 
 /* the image beside the part: { img, caption } in page coordinates */
@@ -15613,6 +16106,13 @@ SN.draw = (o, doc, trace, I) => {
   if (!B) {
     return { img: `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000" stroke="${frame}" stroke-width="${lw}"/></g>`,
       caption: `<text x="${n(x + s / 2)}" y="${n(y + s + fs * 1.1)}" text-anchor="middle" font-family="${U.esc(doc.style.font)}" font-size="${n(fs)}" fill="${frame}">no light</text>` };
+  }
+  if (p.imgModel === 'wave' && RNBX.waveoptics) {
+    const r = SN.wave(doc, trace, o), pic = r ? r.url : '';
+    if (r) {
+      const img = `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000"/>` + (pic ? `<image x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" preserveAspectRatio="none" href="${pic}" xlink:href="${pic}"/>` : '') + `<rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="none" stroke="${frame}" stroke-width="${lw}"/></g>`;
+      return { img, caption: `<text x="${n(x + s / 2)}" y="${n(y + s + fs * 1.1)}" text-anchor="middle" font-family="${U.esc(doc.style.font)}" font-size="${n(fs)}" fill="${frame}">${r.dark ? 'no light' : fmtLen(2 * r.F) + ' field'}</text>`, info: { F: r.F, wave: true, url: pic } };
+    }
   }
   const r = SN.png(B, p, lib.colorOf(doc, B.bs[0].lambda, B.bs[0].color));
   const img = `<g${tag}><rect x="${n(x)}" y="${n(y)}" width="${n(s)}" height="${n(s)}" fill="#000000"/>` +
@@ -19094,9 +19594,30 @@ T.list.push({
   },
 });
 
+/* ---------- wave optics ---------- */
+T.list.push({
+  id: 'doubleslit', name: 'Double-slit diffraction (live pattern)', desc: 'Two 40 µm slits, 200 µm apart; the camera image is calculated with wave optics and follows every change',
+  build() {
+    const d = base('nature-15', 130, 48, 'Double-slit diffraction');
+    d.objects.push(mk('laser', 16, 24, 0, { lambda: 532, beamWidth: 1.4, L: 16 }, 'Laser 532 nm', [0, 7.5]), mk('dmask', 36, 24, 0, { mKind: 'double', mA: 40, mD: 200 }, 'Double slit', [0, 8]),
+      mk('camera', 96, 24, 0, { showImage: true, imgModel: 'wave', imgSize: 22, imgSide: 'right', imgFov: 16 }, 'Camera', [0, 8]));
+    return d;
+  },
+});
+T.list.push({
+  id: 'vortex', name: 'Vortex beam from an SLM (live pattern)', desc: 'A spatial light modulator writes a spiral phase; the lens focuses the beam into a ring with a dark centre',
+  build() {
+    const d = base('nature-15', 130, 84, 'Vortex beam from a spatial light modulator');
+    d.objects.push(mk('laser', 18, 62, 0, { lambda: 633, beamWidth: 3, L: 18 }, 'He–Ne laser', [0, 7.5]), mk('slm', 52, 62, ang(R, UP), { mKind: 'vortex', mL: 1 }, 'SLM (spiral phase)', [4, 8]),
+      mk('mirror', 52, 24, ang(UP, R), {}, 'M', [-5, -4]), mk('lens', 68, 24, 0, { f: 250, d: 9 }, 'L (f = {f} mm)', [0, 8]), mk('camera', 97, 24, 0, { showImage: true, imgModel: 'wave', imgSize: 22, imgSide: 'below', imgMap: 'beam' }, 'Camera', [0, -7]));
+    return d;
+  },
+});
+
 /* groups for the template picker */
 T.GROUPS = [
   ['Interferometers & polarisation', ['michelson', 'mzi', 'fringes', 'polarization']],
+  ['Wave optics & beam shaping', ['doubleslit', 'vortex']],
   ['Microscopy & imaging', ['epifluor', 'confocal', 'lightsheet', 'raman', 'tower', 'fourf', 'aberration']],
   ['Spectroscopy & sensing', ['spectro', 'uvvis', 'darkfield', 'ftir', 'spr', 'ramanprobe', 'biosensor']],
   ['Lasers & ultrafast', ['pumpprobe', 'gaussian', 'expander', 'ga-shg']],
@@ -25864,6 +26385,17 @@ E('window', { group: F0,
     [`tan ${v('θ')}<sub>B</sub> = ${v('n')}`, 'Brewster angle (glass: 56.3°): no p reflection']],
   demo: demo(110, 40, a => { a('laser', 16, 20, 0, { lambda: 532 }, 'Laser', [0, 6]); a('window', 55, 20, 35, { t: 6, d: 12 }, 'Tilted window', [0, 9]); a('screen', 98, 20, 0, {}); }),
   see: ['c-refr', 'chamber'] });
+E('dmask', { group: F0,
+  one: 'A diffraction mask cuts or delays parts of a beam on a fine scale, and the light behind it spreads into a pattern.',
+  how: ['Light is a wave. Behind a small opening it spreads out, and waves from different parts of the opening add up: bright where they arrive in step, dark where they cancel. Two slits give evenly spaced <b>fringes</b>; a round hole gives a bright disc with faint rings (the <b>Airy pattern</b>). The finer the opening, the wider the pattern.',
+    'A <b>phase plate</b> blocks nothing. It delays some parts of the wave, which reshapes the beam farther on: a spiral plate makes a ring with a dark centre, an axicon makes a long thin line of light.',
+    'In RNBeamX, open <b>Lab ▸ Wave optics</b>, or tick <b>Show what it records</b> on a camera and set it to <b>Wave optics</b>.'],
+  math: [[`Δ${v('x')} = ${fr(v('λL'), v('d'))}`, 'fringe spacing at distance L behind two slits a distance d apart (far from the slits)'],
+    [`${v('x')}<sub>0</sub> = ${fr(v('λL'), v('a'))}`, 'first dark line of a single slit of width a'],
+    [`${v('r')}<sub>0</sub> = 1.22 ${fr(v('λf'), v('D'))}`, 'first dark ring of a round hole of diameter D, at the focus of a lens of focal length f']],
+  numbers: ['532 nm, slits 200 µm apart, camera at 0.6 m: fringes 1.6 mm apart'],
+  demo: demo(110, 44, (a, T) => { a('laser', 14, 22, 0, { lambda: 532, beamWidth: 1.4 }, 'Laser', [0, 6]); a('dmask', 32, 22, 0, { mKind: 'double', mA: 40, mD: 200 }, 'Double slit', [0, 8]); a('camera', 76, 22, 0, { showImage: true, imgModel: 'wave', imgSize: 20, imgFov: 14 }, 'Camera', [0, 8]); }),
+  see: ['iris', 'slm', 'c-diff', 'c-interf'] });
 E('iris', { group: F0,
   one: 'An iris (or pinhole, or slit) blocks the outside of a beam and passes the centre.',
   how: ['An adjustable iris clips the beam to a chosen diameter. Irises mark the beam path during alignment, block stray reflections and limit the aperture of an imaging system. A <b>pinhole</b> at a focus blocks out-of-focus light (confocal microscopy) or cleans up a beam’s profile (spatial filter).'],
@@ -27165,6 +27697,8 @@ DR.init = () => {
      (distance, power, Gaussian radius and wavefront, polarisation).
    - Optimiser: adjusts chosen positions, angles and settings to
      reach a goal (the search itself is engine/optimise.js).
+   - Wave optics: the light pattern at a detector, its cuts, phase and
+     the map along the beam (the calculation is engine/waveoptics.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
      of power and beam position at a detector, and which parts
      are the most sensitive.
@@ -27332,7 +27866,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -27449,6 +27983,79 @@ pane.opt = box => {
   setGoal();
   return [go, use];
 };
+/* wave optics: the pattern at a detector, with diffraction, clipping, masks and interference */
+const chart = (x, ys, unit) => {
+  const W = 420, H = 170, l = 8, b = 30, t = 8, w = W - 2 * l, h = H - b - t, x0 = x[0], x1 = x[x.length - 1], mx = Math.max(...ys.flatMap(y => y.v), 1e-30), step = niceStep((x1 - x0) / 5);
+  const X = v => l + (v - x0) / (x1 - x0) * w, Y = v => t + h - v / mx * h, path = v => v.map((q, i) => (i ? 'L' : 'M') + X(x[i]).toFixed(1) + ' ' + Y(q).toFixed(1)).join(' ');
+  let s = `<svg viewBox="0 0 ${W} ${H}" class="lt-svg" role="img" aria-label="Cuts through the centre of the pattern"><line x1="${l}" x2="${W - l}" y1="${t + h}" y2="${t + h}" stroke="currentColor" stroke-width="0.8"/>`;
+  for (let k = Math.ceil(x0 / step); k * step <= x1; k++) s += `<line x1="${X(k * step)}" x2="${X(k * step)}" y1="${t + h}" y2="${t + h + 4}" stroke="currentColor" stroke-width="0.8"/><text x="${X(k * step)}" y="${t + h + 15}" font-size="10" text-anchor="middle" fill="currentColor">${U.fmt(k * step, 4)}</text>`;
+  s += `<text x="${W / 2}" y="${H - 2}" font-size="10" text-anchor="middle" fill="currentColor">Position (${unit})</text>`;
+  ys.slice().reverse().forEach(y => { s += `<path d="${path(y.v)}" fill="none" stroke="${y.c}" stroke-width="1.6"${y.dash ? ' stroke-dasharray="4 3"' : ''}/>`; });
+  return s + '</svg>';
+};
+const niceStep = v => { const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p; return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p; };
+const lenUnit = mm => mm < 0.2 ? ['µm', 1000] : ['mm', 1];
+const canvasUrl = (w, h, fill) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const c = cv.getContext('2d'), im = c.createImageData(w, h); fill(im); c.putImageData(im, 0, 0); return cv.toDataURL('image/png'); };
+const HUE = t => [0, 1, 2].map(k => { const h = (t * 6 + [5, 3, 1][k]) % 6; return 255 * (1 - Math.max(0, Math.min(h, 4 - h, 1))); });
+LT.wavePicture = (r, view, map, colour) => view === 'phase'
+  ? canvasUrl(r.n, r.n, im => { for (let i = 0; i < r.n * r.n; i++) { const c = HUE((r.phase[i] / (2 * Math.PI) + 1) % 1), a = Math.min(1, Math.sqrt(r.I[i] / (r.peak || 1)) * 2); c.forEach((v, k) => { im.data[i * 4 + k] = v * a; }); im.data[i * 4 + 3] = 255; } })
+  : RNBX.sensor.waveUrl(r, { map, log: view === 'log', colour });
+pane.wave = box => {
+  const WO = RNBX.waveoptics, doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && d.category === 'Detectors'; });
+  if (!dets.length || !sources(doc).length) { box.append(note('Add a laser and a detector (camera, screen, profiler…) first: the light pattern is worked out at the detector. Masks, phase plates and zone plates are in the library under Filters & dispersion.')); return; }
+  const tr = RNBX.trace(doc), sel = el('select', { 'aria-label': 'Detector' }, dets.map(o => el('option', { value: o.id, text: nameOf(o) + (tr.hits[o.id] ? '' : ' (no light now)') })));
+  const first = S.selection.map(RNBX.getObj).find(o => dets.includes(o)) || dets.find(o => tr.hits[o.id] && o.type !== 'beamdump'); if (first) sel.value = first.id;
+  const pick = (name, opts) => el('select', { 'aria-label': name }, opts.map(([v, t]) => el('option', { value: v, text: t })));
+  const view = pick('Picture', [['lin', 'Intensity'], ['log', 'Intensity, log scale (40 dB)'], ['phase', 'Phase']]), map = pick('Colours', [['beam', 'Beam colour'], ['viridis', 'Viridis'], ['gray', 'Greyscale']]), grid = pick('Grid', [['256', '256 × 256 (fast)'], ['512', '512 × 512'], ['1024', '1024 × 1024 (slow)']]);
+  const fov = numField('Field of view, 0 = automatic', 0, { min: 0 }, 'mm'), out = el('div', { 'aria-live': 'polite' }), colour = c => lib.colorOf(doc, c.lambda, c.color);
+  const field = (t, c) => el('div', { class: 'field' }, el('label', {}, t), c);
+  let r = null, al = null, timer = null;
+  const paint = () => {
+    out.innerHTML = '';
+    if (!r) { out.append(note(tr.hits[sel.value] ? 'Only ray bundles or light from inside a part reach this detector. Wave optics needs a laser beam.' : 'No beam reaches this detector. Line it up first: the optimiser can do it for you.')); return; }
+    if (r.dark) { out.append(note('Everything is blocked on the way: ' + (r.cuts.map(c => c.name).join(', ') || 'no light is left') + '.')); return; }
+    const [u, k] = lenUnit(r.F), sig = v => String(+v.toPrecision(4)), L = v => sig(v * k) + ' ' + u, col = colour(r.colours[0]);
+    const fig = el('figure', {}, el('img', { src: LT.wavePicture(r, view.value, map.value, colour), class: 'lt-wave', alt: 'Calculated light pattern at the detector' }), el('figcaption', { text: `${L(2 * r.F)} × ${L(2 * r.F)}, seen along the beam` }));
+    const cuts = el('div', {}, el('div', { html: chart(r.axis.map(v => v * k), [{ v: r.cx, c: '#d1242f' }, { v: r.cy, c: '#5b8def', dash: true }], u) }),
+      el('div', { class: 'lt-key' }, el('span', { html: '<i style="background:#d1242f"></i>in the table plane' }), el('span', { html: '<i style="background:#5b8def"></i>vertical' })),
+      table(['', 'In the plane', 'Vertical'], [['Full width at half maximum', L(r.fwx), L(r.fwy)], ['Beam width D4σ (inside the picture)', L(r.d4x), L(r.d4y)]]));
+    out.append(el('div', { class: 'lt-pair' }, fig, cuts));
+    const rows = [['Power at the detector', r.beams > 1 ? `${fmtP(r.power)} if the beams did not interfere; ${fmtP(r.seen)} in this picture` : fmtP(r.power)], ['Peak irradiance', sig(r.peak * 0.1) + ' W/cm²'], ['Beams added', String(r.beams)]];
+    r.cuts.filter(c => c.share < 0.99995).forEach(c => rows.push([`Passes the ${c.name}`, U.fmt(c.share * 100, 3) + ' %']));
+    out.append(table(['', 'Value'], rows));
+    if (al) {
+      const png = canvasUrl(al.nz, al.nx, im => { let m = 0; al.I.forEach(v => { m = Math.max(m, v); }); RNBX.sensor.paint(im, al.nz, al.nx, i => Math.sqrt(al.I[i] / (m || 1)), map.value, col); });
+      out.append(el('h4', { text: 'Along the beam, from the last lens, mask or aperture to the detector' }), el('img', { src: png, class: 'lt-along', alt: 'Light in the table plane along the beam' }), el('div', { class: 'lt-ends' }, el('span', { text: 'last element' }), el('span', { text: `${fmtLen(al.L)} long, ${fmtLen(2 * al.H)} high (not to scale; brightness is the square root of the intensity)` }), el('span', { text: 'detector' })));
+    }
+    r.notes.forEach(t => out.append(note(t)));
+  };
+  const run = () => {
+    out.innerHTML = ''; out.append(note('Calculating…'));
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!document.contains(box)) return;
+      try { const N = +grid.value, plan = WO.paths(doc, RNBX.trace(doc), sel.value); r = WO.pattern(plan, { N, n: Math.min(512, N), fov: +fov.inp.value || 0 }); al = r && !r.dark ? WO.along(plan, { N: 256, nz: 260, nx: 130 }) : null; } catch (e) { r = null; out.innerHTML = ''; out.append(note(e.message)); return; }
+      paint(); live.disabled = !('showImage' in RNBX.getObj(sel.value).props); put.disabled = csv.disabled = !r || !!r.dark;
+    }, 40);
+  };
+  const put = btn('Put it in the figure', () => {
+    if (!r || r.dark) return;
+    const det = RNBX.getObj(sel.value), im = RNBX.createObject('image', 0, 0), s = Math.max(16, Math.min(36, S.doc.page.height * 0.35)), bb = lib.worldBox(det);
+    Object.assign(im.props, { href: LT.wavePicture(r, view.value, map.value, colour), w: s, h: s, aspect: 1 });
+    im.x = U.clamp(bb[2] + 3 + s / 2, s / 2, S.doc.page.width - s / 2); im.y = U.clamp((bb[1] + bb[3]) / 2, s / 2, S.doc.page.height - s / 2);
+    RNBX.addObject(im); done('Pattern added as a picture. It does not follow later changes.');
+  }, true);
+  const live = btn('Keep a live image beside the detector', () => {
+    const det = RNBX.getObj(sel.value); RNBX.history.checkpoint(); Object.assign(det.props, { showImage: true, imgModel: 'wave', imgFov: +fov.inp.value || 0, imgMap: map.value });
+    RNBX.changed(); RNBX.select([det.id]); done('The detector now shows its wave-optics image and updates as you edit.');
+  });
+  const csv = btn('Download cuts (CSV)', () => r && U.download(new Blob([LT.csv([['Position (mm)', 'In the table plane (mW/mm²)', 'Vertical (mW/mm²)']].concat(r.axis.map((x, i) => [U.round(x, 6), +r.cx[i].toPrecision(6), +r.cy[i].toPrecision(6)])))], { type: 'text/csv' }), 'light_pattern.csv'));
+  const done = msg => { put.closest('.modal').querySelector('.modal-head .icon-btn').click(); RNBX.toast(msg, '', { label: 'Undo', fn: () => RNBX.history.undo() }); };
+  sel.onchange = grid.onchange = run; fov.inp.onchange = run; view.onchange = map.onchange = paint;
+  box.append(el('div', { class: 'lt-grid' }, field('Detector', sel), field('Picture', view), field('Colours', map), field('Grid', grid), fov.row), out);
+  run();
+  return [put, live, csv];
+};
 pane.tol = box => {
   const doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && (d.category === 'Detectors' || d.fiberSink); });
   if (!dets.length) { box.append(note('Add a detector (camera, photodiode, screen, spectrometer…): tolerances are judged by the light it receives.')); return; }
@@ -27543,7 +28150,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;
@@ -27749,6 +28356,7 @@ M.items = {
   Lab: () => [
     { label: 'Beam path report…', action: () => RNBX.labtools.open('path') },
     { label: 'Optimise the setup…', icon: 'wand', action: () => RNBX.labtools.open('opt') },
+    { label: 'Wave optics (diffraction, masks, fringes)…', action: () => RNBX.labtools.open('wave') },
     { label: 'Tolerance analysis (Monte Carlo)…', action: () => RNBX.labtools.open('tol') },
     { label: 'Parts list (bill of materials)…', action: () => RNBX.labtools.open('bom') },
     '-',

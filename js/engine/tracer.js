@@ -227,6 +227,7 @@ function exitBox(o, d, box) {
 
 const phaseOf = ray => 2 * Math.PI * ray.opl / (ray.lambda * 1e-6) + (ray.phx || 0);
 
+const RIM = { lens: 'lens rim', iface: 'lens rim', mirror: 'mirror edge', dichroic: 'mirror edge' };        // round parts whose edge can clip the beam
 RNBX.trace = function trace(doc) {
   const { surfaces, vertical, sources, fibers, scale } = buildScene(doc);
   const W = doc.page.width, H = doc.page.height, M = 4;
@@ -244,7 +245,9 @@ RNBX.trace = function trace(doc) {
   let guard = 0;
 
   // tS: direction of the surface a ray starts on (set through `base`), so its drawn beam is cut along that surface
-  const child = (ray, patch) => Object.assign({}, ray, { depth: ray.depth + 1, tS: null }, patch);
+  // op: what the element did to the beam's shape, for the wave-optics calculation (f: focal length in mm, r / mask: aperture or
+  // mask with its offset from the beam, mir: mirror image, z: a path inside it in mm, sq: frequency doubled); restart: a new beam
+  const child = (ray, patch) => Object.assign({}, ray, { depth: ray.depth + 1, tS: null, op: null, restart: false }, patch);
   // does the beam cross a polarisation element against the element's own forward direction (its local +x)?
   const backThrough = (s, d, vert) => !vert && s.obj && V.dot(d, U.dirToWorld(s.obj, [1, 0])) < 0;
   const record = (obj, ray) => {
@@ -319,7 +322,11 @@ RNBX.trace = function trace(doc) {
       if (V.dot(nn, s.n) < 0) nn = V.mul(nn, -1);
       s = Object.assign({}, s, { n: nn });
     }
-    const refl = () => vert ? { vz: -ray.vz } : { d: V.reflect(d, s.n) };
+    const refl = () => vert ? { vz: -ray.vz } : { d: V.reflect(d, s.n), op: { mir: true } };
+    const offset = () => vert ? 0 : V.dot(V.sub(s.c, hit), V.perp(d));                 // the element's centre, across the arriving beam
+    // a mask (diffraction part or SLM pattern): the share of the beam's power that it lets through
+    const wmask = s.mask && RNBX.waveoptics ? RNBX.waveoptics.maskSpec(s.mask) : null;
+    const maskOf = () => { const wr = base.q ? O.qRadius(base.q, ray.lambda * 1e-6, ray.M2 || 1) : Math.max(1e-4, Math.abs(base.w) * scale / gMag), off = offset(); return { mask: wmask, off, T: RNBX.waveoptics.maskT(wmask, wr, off * scale / gMag, ray.lambda * 1e-6), name: 'mask' }; };
     const cosi = vert ? 1 : Math.abs(V.dot(d, s.n));
     const w = base.w;
     // the beam as it arrives at this surface (q, path length) — not as it left the last one
@@ -329,10 +336,12 @@ RNBX.trace = function trace(doc) {
     switch (s.kind) {
       case 'mirror': {
         const R = s.R == null ? 1 : s.R;
-        let patch = refl(), dw = ray.dw, q = {};
+        let patch = refl(), dw = ray.dw, q = {}, Tm = 1;
+        if (s.f || wmask) patch.op = Object.assign({ mir: !vert }, s.f ? { f: +s.f } : {}, wmask ? maskOf() : {});
+        if (wmask) Tm = patch.op.T;
         if (s.f) { const f = s.f / scale; if (!vert) patch.d = lensDeflect(patch.d, s, hit, f); dw = dw - w / f; q = lensQ(f); }
         const piezo = (s.obj.props.piezo || 0) * 2e-6;   // nm → mm, double pass
-        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
+        out.push(child(ray, Object.assign({}, base, patch, q, { dw, P: ray.P * R * Tm, E: O.mirrorJ(O.scaleJ(ray.E, Math.sqrt(R * Tm))), opl: ray.opl + piezo, phx: ray.phx + Math.PI }, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       }
       case 'splitter': {
@@ -369,7 +378,7 @@ RNBX.trace = function trace(doc) {
         const f = (s.f || 100) / scale;
         const gh = ghostOf(ray, base, vert ? null : V.reflect(d, s.n), cosi, 1.5, vert);
         if (gh) out.push(gh.g);
-        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f })));
+        out.push(child(ray, Object.assign({}, base, afterGhost(ray, gh), vert ? {} : { d: lensDeflect(d, s, hit, f) }, lensQ(f), { dw: ray.dw - w / f, op: { f: f * scale } })));
         break;
       }
       case 'waveplate': {
@@ -437,7 +446,7 @@ RNBX.trace = function trace(doc) {
           if (P > ray.P0 * 1e-6) out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), inside: ray.inside, P, E })));
           break;
         }
-        if (!td) { const fc = O.fresnelC(Math.abs(V.dot(d, facing)), n1, n2); out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), inside: ray.inside, E: ray.E ? [C.mul(ray.E[0], fc.rp), C.mul(ray.E[1], fc.rs)] : null }))); break; }
+        if (!td) { const fc = O.fresnelC(Math.abs(V.dot(d, facing)), n1, n2); out.push(child(ray, Object.assign({}, base, { d: V.reflect(d, s.n), op: { mir: true }, inside: ray.inside, E: ray.E ? [C.mul(ray.E[0], fc.rp), C.mul(ray.E[1], fc.rs)] : null }))); break; }
         let tPatch = {};
         if (ghosts) {
           const fr = O.fresnel(Math.abs(V.dot(d, facing)), n1, n2);
@@ -467,7 +476,7 @@ RNBX.trace = function trace(doc) {
         const dw = (n1 * ray.dw - w * Pw) / n2;
         let qp = {};
         if (qa) { const Cq = -Pw / scale / n2, Dq = n1 / n2; qp = { q: O.cdiv(qa, { re: Cq * qa.re + Dq, im: Cq * qa.im }) }; }
-        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, nmed: n2, glass: n2 > 1.0001, gmat: (fwd ? s.matB : s.matA) === 'air' ? null : (fwd ? s.matB : s.matA) })));
+        out.push(child(ray, Object.assign({}, base, qp, { d: td, dw, op: Pw ? { f: scale / Pw } : null, nmed: n2, glass: n2 > 1.0001, gmat: (fwd ? s.matB : s.matA) === 'air' ? null : (fwd ? s.matB : s.matA) })));
         break;
       }
       case 'aom': {
@@ -484,7 +493,7 @@ RNBX.trace = function trace(doc) {
         if (eta > 0) {
           const E = ray.E ? O.scaleJ([C.scale(ray.E[1], -1), ray.E[0]], Math.sqrt(eta)) : null;
           const L2 = ray.lambda / (s.harmonic || 2);
-          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
+          out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
         }
         break;
       }
@@ -493,7 +502,7 @@ RNBX.trace = function trace(doc) {
         if (T > 0) out.push(child(ray, Object.assign({}, base, { P: ray.P * T, E: O.scaleJ(ray.E, Math.sqrt(T)) })));
         else record(s.obj, rayAt);
         if (s.emit && !ray.emitted) {
-          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
+          const em = { lambda: s.emitLambda || 560, P: ray.P * (s.emitFrac == null ? 0.5 : s.emitFrac), E: null, emitted: true, restart: true, color: s.emitColor || null, pulsed: ray.pulsed, phx: 0 };
           const qBack = qa ? { q: { re: -qa.re, im: qa.im } } : {};
           if (s.emitDir !== 'forward') out.push(child(ray, Object.assign({}, base, em, qBack, vert ? { vz: -ray.vz } : { d: V.mul(d, -1) }, { dw: -ray.dw, last: -1, ignore: s.obj.id })));
           if (s.emitDir === 'forward' || s.emitDir === 'both') out.push(child(ray, Object.assign({}, base, em)));
@@ -505,7 +514,7 @@ RNBX.trace = function trace(doc) {
         const outs = (s.outs ? s.outs(ray.lambda) : []).filter(o => o.frac > 0 && o.lambda > 0);
         const used = Math.min(1, outs.reduce((a, o) => a + o.frac, 0));
         if (used < 1) out.push(child(ray, Object.assign({}, base, { P: ray.P * (1 - used), E: O.scaleJ(ray.E, Math.sqrt(1 - used)) })));
-        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
+        outs.forEach(o => out.push(child(ray, Object.assign({}, base, { P: ray.P * o.frac, E: null, restart: true, lambda: o.lambda, color: null, pulsed: ray.pulsed, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3), o.lambda * 1e-6, ray.M2) : null }))));
         break;
       }
       case 'circulator': {
@@ -529,7 +538,7 @@ RNBX.trace = function trace(doc) {
         const L = Math.abs(2 * h);
         segments.push(seg(Object.assign({}, ray, { w: w, dw: 0 }), hit, pOut, L, 'inside', 'hit', base.s, base.opl));
         const piezo = (s.obj.props.piezo || 0) * 2e-6;
-        out.push(child(ray, Object.assign({}, base, { o: pOut, d: V.mul(d, -1), s: base.s + L, opl: base.opl + L * scale + piezo, phx: ray.phx + Math.PI, last: ctx.index })));
+        out.push(child(ray, Object.assign({}, base, { o: pOut, d: V.mul(d, -1), s: base.s + L, opl: base.opl + L * scale + piezo, op: { z: L * scale }, phx: ray.phx + Math.PI, last: ctx.index })));
         break;
       }
       case 'aperture': {
@@ -538,7 +547,7 @@ RNBX.trace = function trace(doc) {
         if (h > r) { record(s.obj, rayAt); break; }
         const nw = Math.abs(w) > r ? Math.sign(w) * r : w;
         const P = Math.abs(w) > r ? ray.P * Math.pow(r / Math.abs(w), 2) : ray.P;
-        out.push(child(ray, Object.assign({}, base, { w: nw, P })));
+        out.push(child(ray, Object.assign({}, base, { w: nw, P, op: { r, off: offset(), name: 'aperture' } })));
         break;
       }
       case 'fiberIn': {
@@ -576,7 +585,7 @@ RNBX.trace = function trace(doc) {
           s: base.s + (link.props.length || 40), opl: base.opl + (link.props.length || 40) * scale * 1.45,
           P: ray.P * eff, E: keepPol ? O.scaleJ(ray.E, Math.sqrt(eff)) : null,
           w: wOut, dw: Math.tan(U.rad(port.div != null ? port.div : target.props.divergence || 0)) * ft.wk, inside: null, nmed: 1,
-          q: gauss ? startQ({ w: wOut }, ray.lambda, ft.m2) : null, M2: ft.m2,
+          q: gauss ? startQ({ w: wOut }, ray.lambda, ft.m2) : null, M2: ft.m2, restart: true,
         }));
         break;
       }
@@ -606,7 +615,7 @@ RNBX.trace = function trace(doc) {
         const Ltot = L1 + Lz;
         out.push(child(ray, {
           o: c, d: dOut, z: z1, vz: 0, s: base.s + Ltot, opl: base.opl + Ltot * scale, w: w + ray.dw * Ltot, last: -1, ignore: s.obj.id,
-          q: qa ? O.qProp(qa, Ltot * scale) : null, phx: ray.phx + 2 * Math.PI, inside: null,
+          q: qa ? O.qProp(qa, Ltot * scale) : null, op: { z: Ltot * scale }, phx: ray.phx + 2 * Math.PI, inside: null,
         }));
         break;
       }
@@ -692,6 +701,7 @@ RNBX.trace = function trace(doc) {
         break;
       }
       case 'pass':
+        if (wmask) { const m = maskOf(); out.push(child(ray, Object.assign({}, base, { P: ray.P * m.T, E: O.scaleJ(ray.E, Math.sqrt(m.T)), op: m }))); break; }
         out.push(child(ray, Object.assign({}, base, s.gdd ? { gdd: (ray.gdd || 0) + s.gdd } : {})));
         break;
       case 'absorb':
@@ -705,6 +715,7 @@ RNBX.trace = function trace(doc) {
       a, b, len, s0: s0 == null ? ray.s : s0, opl0: opl0 == null ? ray.opl : opl0, lambda: ray.lambda, P: ray.P, P0: ray.P0,
       E: ray.E, w0: ray.w, dw: ray.dw, q0: ray.q || null, M2: ray.M2 || 1, nmed: ray.nmed || 1,
       src: ray.src, color: ray.color, pulsed: ray.pulsed, emitted: !!ray.emitted, ghost: !!ray.ghost, ray: !!ray.ray, pu: ray.pu, fan: ray.fan,
+      v: ray.d, phx: ray.phx || 0, op: ray.op || null, restart: !!ray.restart, parent: ray.seg == null ? null : ray.seg,
       kind, end, za: za == null ? (ray.z || 0) : za, zb: zb == null ? (ray.z || 0) : zb, vertical: kind === 'vertical',
     };
   }
@@ -725,7 +736,8 @@ RNBX.trace = function trace(doc) {
       const zEnd = best ? best.v.zc : ray.vz > 0 ? ray.z + ZMAX : -bh;
       const L = Math.abs(zEnd - ray.z);
       segments.push(seg(ray, ray.o, ray.o, L, 'vertical', best ? 'hit' : ray.vz > 0 ? 'open' : 'hit', null, null, ray.z, zEnd));
-      if (best) segments[segments.length - 1].obj = best.v.obj._group || best.v.obj.id;
+      ray.seg = segments.length - 1;
+      if (best) segments[ray.seg].obj = best.v.obj._group || best.v.obj.id;
       if (!best) continue;
       const w = ray.w + ray.dw * L;
       const base = { o: ray.o, z: zEnd, s: ray.s + L, opl: ray.opl + L * scale * (ray.nmed || 1), w, ignore: best.v.obj.id, last: -1, q: ray.q ? O.qProp(ray.q, L * scale) : null };
@@ -754,8 +766,12 @@ RNBX.trace = function trace(doc) {
     // the surface direction at both ends, so the drawing can cut the beam exactly along mirrors and faces
     const tEnd = best ? (surfaces[bi].arcC ? V.perp(V.norm(V.sub(end, surfaces[bi].arcC))) : surfaces[bi].t) : null;
     const sg = seg(ray, ray.o, end, len, ray.inside ? 'inside' : 'beam', best ? 'hit' : 'open');
-    sg.tA = ray.tS || null; sg.tB = tEnd; if (best) sg.obj = surfaces[bi].obj._group || surfaces[bi].obj.id;
-    segments.push(sg);
+    sg.tA = ray.tS || null; sg.tB = tEnd; sg.nm = ray.inside || ray.glass ? (ray.nmed || 1) : 1;
+    if (best) {
+      const f = surfaces[bi]; sg.obj = f.obj._group || f.obj.id;
+      if (RIM[f.kind]) sg.sf = { half: V.dist(f.a, f.b) / 2, cos: Math.abs(V.dot(ray.d, V.norm(V.perp(V.sub(f.b, f.a))))), off: V.dot(V.sub(V.mul(V.add(f.a, f.b), 0.5), end), V.perp(ray.d)), name: RIM[f.kind] };
+    }
+    segments.push(sg); ray.seg = segments.length - 1;
     if (!best) continue;
 
     const s = surfaces[bi];
