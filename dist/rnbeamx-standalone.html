@@ -266,6 +266,23 @@ body.learn-page { display: flex; flex-direction: column; height: 100vh; }
 .st-chart { display: block; max-width: 100%; height: auto; color: var(--text); background: var(--panel); border-radius: 8px; border: 1px solid var(--line); }
 .st-cross, .st-spec, .st-map { margin-bottom: 8px; }
 @media (max-width: 1100px) { .st-body { grid-template-columns: 1fr; overflow: auto; } .st-col { overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); } }
+.fs-stage { position: relative; max-width: 100%; box-sizing: content-box; margin: 0 auto; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+.fs-nf { display: inline-flex; align-items: center; gap: 4px; margin-right: 5px; }
+.studio .st-shape .st-row2 .fs-nf input[type=number] { width: 68px; flex: 0 0 68px; }
+.fs-buttons .st-f span { white-space: nowrap; }
+.fs-canvas, .fs-svg { position: absolute; left: 0; top: 0; }
+.fs-svg { touch-action: none; }
+.fs-svg [data-k] { cursor: move; }
+.fs-buttons { margin: 0 0 8px; gap: 6px !important; }
+.studio .fs-scrub { flex: 1 1 90px; min-width: 70px; width: auto; }
+.fs-tools { margin-bottom: 6px; gap: 5px !important; }
+.fs-left .st-shape { margin-left: 0; }
+.fs-left .st-shape select { flex: 1 1 130px; min-width: 0; max-width: 240px; }
+.fs-mname { display: flex; align-items: center; gap: 5px; }
+.studio .fs-mname input { width: 150px; }
+.fs-status { margin: 4px 0 8px; }
+.fs-body { grid-template-columns: minmax(330px, 380px) minmax(340px, 1.5fr) minmax(300px, 1fr); }
+@media (max-width: 1100px) { .fs-body { grid-template-columns: 1fr; } .fs-body .st-mid { order: -1; } }
 .st-tabs { margin-right: 4px; }
 .st-player { background: var(--panel-2); border-style: solid; border-color: var(--line-2); }
 .st-shape { border: 1px solid var(--line); border-radius: 8px; padding: 5px; margin: 5px 0 0 10px; background: var(--panel); cursor: pointer; }
@@ -4464,6 +4481,301 @@ WO.along = (plan, opt = {}) => {
     for (let i = 0; i < nx; i++) { const x = c.sx * (-H + (i + 0.5) * 2 * H / nx), u = x / d2 + c0, a = Math.floor(u); if (a < 0 || a >= N - 1) continue; const f = u - a, v = q => re[q] * re[q] + im[q] * im[q]; I[i * nz + k] = v(a) * (1 - f) + v(a + 1) * f; }
   }
   return { I, nz, nx, L, H };
+};
+})();
+
+</script>
+<script>
+/* js/engine/fdtd.js */
+/* ═══════════════════════════════════════════════════════════
+   RNBeamX — engine/fdtd.js
+   Maxwell's equations in two dimensions, in the time domain (FDTD, Yee grid).
+
+   A simulation is plain data, in µm with the origin in the middle and y
+   downwards: a cell w × h, a background, shapes (the later ones on top), a
+   source, flux monitors and a probe. Two polarisations are independent:
+     Ez   E out of the drawing (TE for waveguides and gratings: s)
+     Hz   E in the drawing (p; the one that drives metals)
+   Units inside: µm, c = 1, H times the vacuum impedance.
+
+   • open sides absorb (convolutional PML, 1/2 wavelength or 12 cells, added
+     outside the cell; shapes at the edge run on into it); top and bottom
+     can be periodic instead
+   • dielectrics: constant n and k taken at the centre wavelength, edges
+     averaged inside a grid cell (Ez: mean ε; Hz: along and across the edge)
+   • metals: Drude + Lorentz fitted to the measured n, k over the band
+   • source: a waveguide mode, a Gaussian or plane wave that travels to the
+     right only (total-field / scattered-field line), or a point dipole
+   • flux by a running Fourier transform; reflection is what comes back
+     behind the source (inside the window of a waveguide mode), and the
+     incident power is net + reflected
+   • continuous wave: everything is averaged over whole periods at the end
+
+   fdtdCore is self-contained, so the same code runs in a Web Worker.
+═══════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+const RNBX = window.RNBX = window.RNBX || {};
+const U = RNBX.util, FD = RNBX.fdtd = {};
+const PI = Math.PI;
+FD.FS = 3.335640952;                                   // fs per µm of light travel
+
+/* ═════════ time stepping (runs in the page or in a worker) ═════════ */
+function fdtdCore(job) {
+  const { Nx, Ny, dx, dt, ez, per, np, src, mons, lams, dec } = job, R = Nx, N = Nx * (Ny + 1), dtdx = dt / dx, TAU = 2 * Math.PI;
+  const F = () => new Float32Array(N), A = F(), B = F(), H = F(), Hy = ez ? F() : null, Ex = A, Ey = B, Ez = A, Hx = H, Hz = H;     // Ez set: A = Ez, H = Hx, Hy; Hz set: A = Ex, B = Ey, H = Hz
+  const jm = new Int32Array(Ny), jp = new Int32Array(Ny); for (let j = 0; j < Ny; j++) { jm[j] = (j > 0 ? j - 1 : per ? Ny - 1 : Ny) * R; jp[j] = (j < Ny - 1 ? j + 1 : per ? 0 : Ny) * R; }      // row Ny stays 0
+  // CPML coefficients at E nodes and half a cell further
+  const prof = (n, half, on) => { const a = new Float64Array(n), b = new Float64Array(n), sm = 0.8 * 4 / (dx * job.nb), L = np; for (let i = 0; i < n; i++) { const x = i + half, d = Math.max(L - x, x - (n - 1 - L), 0) / L; if (!on || d <= 0) { a[i] = 0; b[i] = 0; continue; } const s = sm * Math.pow(Math.min(d, 1), 3), al = 0.05 * TAU / job.lam0 * (1 - Math.min(d, 1)); b[i] = Math.exp(-(s + al) * dt); a[i] = s * (b[i] - 1) / (s + al || 1); } return [a, b]; };
+  // main rows sit at integer j in y (their mirror is j + 1/2), main columns at integer i in x
+  const [ax, bx] = prof(Nx, 0, true), [axh, bxh] = prof(Nx, 0.5, true), [ay, by] = prof(Ny, 0, !per), [ayh, byh] = prof(Ny, 0.5, !per), [aym, bym] = prof(Ny, -0.5, !per);
+  const p1 = F(), p2 = F(), p3 = F(), p4 = F(), xs = [], ys = []; for (let i = 0; i < Nx; i++) if (i <= np + 1 || i >= Nx - np - 2) xs.push(i); if (!per) for (let j = 0; j < Ny; j++) if (j <= np + 1 || j >= Ny - np - 2) ys.push(j);
+  const { ca, cb, ca2, cb2 } = job, disp = (job.disp || []).map(d => Object.assign({ P: new Float64Array(d.idx.length), Q: new Float64Array(d.idx.length), dP: d.dP || null }, d));
+  // source
+  const sig = t => { const u = t - src.t0; if (src.cw) { const r = t / src.ramp; return (r >= 1 ? 1 : r <= 0 ? 0 : 0.5 - 0.5 * Math.cos(Math.PI * r)) * Math.sin(src.w * t); } return Math.exp(-u * u / (2 * src.tau * src.tau)) * Math.sin(src.w * u); };
+  const inc = (arr, k, amp, t) => { const i = src.i; if (src.lag) for (let j = 0; j < Ny; j++) arr[j * R + i + k] += amp(j) * sig(t - src.lag[j]); else { const s = sig(t); if (s) for (let j = 0; j < Ny; j++) arr[j * R + i + k] += amp(j) * s; } };
+  // running Fourier transforms
+  const M = mons.map(m => ({ n: m.idx.length, idx: m.idx, back: m.back, v: m.v, sg: m.sg, er: new Float64Array(m.idx.length * lams.length), ei: new Float64Array(m.idx.length * lams.length), hr: new Float64Array(m.idx.length * lams.length), hi: new Float64Array(m.idx.length * lams.length) }));
+  const map = job.mapLam ? { r: F(), i: F(), r2: ez ? null : F(), i2: ez ? null : F(), hr: ez ? null : F(), hi: ez ? null : F() } : null, probes = job.probes.map(() => []);
+  let n = 0, got = 0, peak = 0, energy = 0, state = 'run';
+  const poles = field => { for (const d of disp) if (d.on === field) { const { idx, a, b, c, P, Q, inv } = d, E = field === 1 ? B : A; for (let q = 0; q < idx.length; q++) { const v = a * P[q] + b * Q[q] + c * E[idx[q]]; d.dP[q] = (v - P[q]) * inv; Q[q] = P[q]; P[q] = v; } } };
+  const poles2 = field => { for (const d of disp) if (d.on === field) { const E = field === 1 ? B : A, { idx, dP } = d; for (let q = 0; q < idx.length; q++) E[idx[q]] -= dP[q]; } };
+  disp.forEach(d => { d.dP = new Float64Array(d.idx.length); });
+  function stepEz() {
+    const t = n * dt;
+    for (let j = 0; j < Ny; j++) { const o = j * R, u = jp[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i, e = Ez[k]; Hx[k] -= dtdx * (Ez[u + i] - e); Hy[k] += dtdx * (Ez[k + 1] - e); } }
+    for (const j of ys) { const o = j * R, u = jp[j], a = ayh[j], b = byh[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i; p1[k] = b * p1[k] + a * (Ez[u + i] - Ez[k]); Hx[k] -= dtdx * p1[k]; } }
+    for (let j = 0; j < Ny; j++) { const o = j * R; for (const i of xs) { if (i >= Nx - 1) continue; const k = o + i; p2[k] = bxh[i] * p2[k] + axh[i] * (Ez[k + 1] - Ez[k]); Hy[k] += dtdx * p2[k]; } }
+    if (src.line) inc(Hy, -1, j => -dtdx * src.f[j], t);
+    poles(0);
+    for (let j = 0; j < Ny; j++) { const o = j * R, d = jm[j]; for (let i = 1; i < Nx - 1; i++) { const k = o + i; Ez[k] = ca[k] * Ez[k] + cb[k] * (Hy[k] - Hy[k - 1] - Hx[k] + Hx[d + i]); } }
+    for (const j of ys) { const o = j * R, d = jm[j], a = ay[j], b = by[j]; for (let i = 1; i < Nx - 1; i++) { const k = o + i; p3[k] = b * p3[k] + a * (Hx[k] - Hx[d + i]); Ez[k] -= cb[k] * p3[k]; } }
+    for (let j = 0; j < Ny; j++) { const o = j * R; for (const i of xs) { if (i < 1 || i >= Nx - 1) continue; const k = o + i; p4[k] = bx[i] * p4[k] + ax[i] * (Hy[k] - Hy[k - 1]); Ez[k] += cb[k] * p4[k]; } }
+    if (src.line) inc(Ez, 0, j => cb[j * R + src.i] * src.g[j], t + dt / 2 + src.half);
+    else Ez[src.k] += cb[src.k] * sig(t + dt / 2);
+    poles2(0);
+  }
+  function stepHz() {
+    const t = n * dt;
+    for (let j = 0; j < Ny; j++) { const o = j * R, u = jp[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i; Hz[k] += dtdx * (Ex[u + i] - Ex[k] - Ey[k + 1] + Ey[k]); } }
+    for (const j of ys) { const o = j * R, u = jp[j], a = ay[j], b = by[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i; p1[k] = b * p1[k] + a * (Ex[u + i] - Ex[k]); Hz[k] += dtdx * p1[k]; } }
+    for (let j = 0; j < Ny; j++) { const o = j * R; for (const i of xs) { if (i >= Nx - 1) continue; const k = o + i; p2[k] = bxh[i] * p2[k] + axh[i] * (Ey[k + 1] - Ey[k]); Hz[k] -= dtdx * p2[k]; } }
+    if (src.line) inc(Hz, -1, j => dtdx * src.g[j], t); else Hz[src.k] += dtdx * sig(t);
+    poles(0); poles(1);
+    for (let j = 0; j < Ny; j++) { const o = j * R, d = jm[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i, h = Hz[k]; Ex[k] = ca[k] * Ex[k] + cb[k] * (h - Hz[d + i]); if (i) Ey[k] = ca2[k] * Ey[k] - cb2[k] * (h - Hz[k - 1]); } }
+    for (const j of ys) { const o = j * R, d = jm[j], a = aym[j], b = bym[j]; for (let i = 0; i < Nx - 1; i++) { const k = o + i; p3[k] = b * p3[k] + a * (Hz[k] - Hz[d + i]); Ex[k] += cb[k] * p3[k]; } }
+    for (let j = 0; j < Ny; j++) { const o = j * R; for (const i of xs) { if (i < 1 || i >= Nx - 1) continue; const k = o + i; p4[k] = bx[i] * p4[k] + ax[i] * (Hz[k] - Hz[k - 1]); Ey[k] -= cb2[k] * p4[k]; } }
+    if (src.line) inc(Ey, 0, j => cb2[j * R + src.i] * src.f[j], t + dt / 2 + src.half);
+    poles2(0); poles2(1);
+  }
+  function sample() {
+    const tE = n * dt, tH = tE - dt / 2;
+    for (let l = 0; l < lams.length; l++) {
+      const w = TAU / lams[l], ce = Math.cos(w * tE), se = Math.sin(w * tE), ch = Math.cos(w * tH), sh = Math.sin(w * tH);
+      for (const m of M) { const E = m.v ? (ez ? Ez : Ey) : (ez ? Ez : Ex), Q = m.v ? (ez ? Hy : Hz) : (ez ? Hx : Hz), o = l * m.n; for (let q = 0; q < m.n; q++) { const k = m.idx[q], e = E[k], h = 0.5 * (Q[k] + Q[m.back[q]]); m.er[o + q] += e * ce; m.ei[o + q] += e * se; m.hr[o + q] += h * ch; m.hi[o + q] += h * sh; } }
+    }
+    if (map) {
+      const w = TAU / job.mapLam, c = Math.cos(w * tE), s = Math.sin(w * tE), T = Nx * Ny; for (let k = 0; k < T; k++) { map.r[k] += A[k] * c; map.i[k] += A[k] * s; }
+      if (!ez) { const ch = Math.cos(w * tH), sh = Math.sin(w * tH); for (let k = 0; k < T; k++) { map.r2[k] += B[k] * c; map.i2[k] += B[k] * s; map.hr[k] += H[k] * ch; map.hi[k] += H[k] * sh; } }
+    }
+    job.probes.forEach((k, q) => probes[q].push(ez ? Ez[k] : Hz[k]));
+  }
+  const api = {
+    /* run at most `count` steps; 'run', 'done' (light has left), 'time' (step limit) or 'bad' */
+    run(count) {
+      for (let q = 0; q < count && state === 'run'; q++) {
+        if (ez) stepEz(); else stepHz(); n++;
+        if (n > job.from && n % dec === 0) { sample(); got++; }
+        if (n % 100 === 0) {
+          let e = 0; const Q = ez ? Ez : Hz; for (let k = 0; k < Nx * Ny; k += 3) e += Q[k] * Q[k]; energy = e; if (e > peak) peak = e;
+          if (!(e < 1e30)) state = 'bad'; else if (!src.cw && n * dt > src.end && e < peak * job.tol) state = 'done';
+        }
+        if (state === 'run' && n >= job.steps) state = 'time';
+      }
+      return state;
+    },
+    info: () => ({ n, got, state, left: peak > 0 ? energy / peak : 1, t: n * dt }),
+    /* field to look at: Ez or Hz inside the cell, every `s`-th node */
+    frame(s = 1) { const Q = ez ? Ez : Hz, x0 = np, y0 = per ? 0 : np, w = Math.floor((Nx - 2 * np) / s), h = Math.floor((Ny - 2 * y0) / s), f = new Float32Array(w * h); for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) f[j * w + i] = Q[(y0 + j * s) * R + x0 + i * s]; return { w, h, f }; },
+    flux() { return M.map(m => lams.map((_, l) => { let p = 0; const o = l * m.n; for (let q = 0; q < m.n; q++) p += m.sg[q] * (m.er[o + q] * m.hr[o + q] + m.ei[o + q] * m.hi[o + q]); return p * dx / 2; })); },
+    /* at one wavelength: |E|², and the wave itself (Ez or Hz) with its phase */
+    map() {
+      if (!map || !got) return null; const x0 = np, y0 = per ? 0 : np, w = Nx - 2 * np, h = Ny - 2 * y0, I = new Float32Array(w * h), re = new Float32Array(w * h), im = new Float32Array(w * h), a2 = (a, b, k) => a[k] * a[k] + b[k] * b[k];
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = (y0 + j) * R + x0 + i, o = j * w + i; if (ez) { I[o] = a2(map.r, map.i, k); re[o] = map.r[k]; im[o] = map.i[k]; } else { const u = jp[y0 + j] + x0 + i; I[o] = (a2(map.r, map.i, k) + a2(map.r, map.i, u) + a2(map.r2, map.i2, k) + a2(map.r2, map.i2, k + 1)) / 2; re[o] = map.hr[k]; im[o] = map.hi[k]; } }
+      return { w, h, I, re, im };
+    },
+    probes: () => probes,
+  };
+  return api;
+}
+FD.core = fdtdCore;
+
+/* ═════════ materials ═════════ */
+const nkOf = (m, um) => (m && m.mat === 'pec' ? { n: 1, k: 0 } : RNBX.thinfilm ? RNBX.thinfilm.nk(m, um * 1000) : { n: +m.n || 1, k: +m.k || 0 });
+const drude = (p, w) => { // ε∞ + Drude + Lorentz, e^(−iωt) → ε″ > 0
+  const d1 = w * w, g = p[2], a = -p[1] * p[1] / (d1 * d1 + g * g * w * w), re = p[0] + a * d1, im = -a * g * w, L = p[4] * p[4] - d1, G = p[5] * w, q = p[3] * p[4] * p[4] / (L * L + G * G); return [re + q * L, im + q * G]; };
+const fits = new Map();
+/* ε∞ ≥ 1 with a Drude and a Lorentz term, fitted to n, k between two wavelengths (µm) */
+FD.fitMetal = (m, l1, l2) => {
+  const key = JSON.stringify([m, l1.toFixed(3), l2.toFixed(3)]); if (fits.has(key)) return fits.get(key);
+  const pts = []; for (let i = 0; i <= 12; i++) { const l = 1 / (1 / l1 + (1 / l2 - 1 / l1) * i / 12), q = nkOf(m, l); pts.push([2 * PI / l, q.n * q.n - q.k * q.k, 2 * q.n * q.k]); }
+  const wm = 2 * PI / Math.sqrt(l1 * l2), dec = v => [1 + v[0] * v[0], Math.abs(v[1]), Math.abs(v[2]), v[3] * v[3], Math.abs(v[4]) + 0.2 * wm, Math.abs(v[5]) + 0.02 * wm], err = v => { const p = dec(v); let s = 0; for (const [w, a, b] of pts) { const [x, y] = drude(p, w); s += ((x - a) ** 2 + (y - b) ** 2) / (a * a + b * b + 0.1); } return s / pts.length; };
+  const e0 = pts[6], wp = Math.sqrt(Math.max(1, 5 - e0[1])) * wm; let best = null;
+  for (const [w0, de] of [[1.4, 1], [2.2, 1.5], [1.1, 0.5]]) {
+    // Nelder–Mead
+    let S = [[1.7, wp, 0.02 * wm, de, w0 * wm, 0.4 * wm]]; for (let i = 0; i < 6; i++) { const v = S[0].slice(); v[i] = v[i] * 1.25 + 0.01; S.push(v); } S = S.map(v => ({ v, e: err(v) }));
+    for (let it = 0; it < 1500; it++) { S.sort((a, b) => a.e - b.e); if (S[6].e - S[0].e < 1e-12) break; const c = [0, 1, 2, 3, 4, 5].map(i => S.slice(0, 6).reduce((s, q) => s + q.v[i], 0) / 6), at = k => { const v = c.map((q, i) => q + k * (S[6].v[i] - q)); return { v, e: err(v) }; }; const r = at(-1); if (r.e < S[0].e) { const x = at(-2); S[6] = x.e < r.e ? x : r; } else if (r.e < S[5].e) S[6] = r; else { const q = at(r.e < S[6].e ? -0.5 : 0.5); if (q.e < Math.min(r.e, S[6].e)) S[6] = q; else S = S.map((s, i) => { if (!i) return s; const v = s.v.map((x, j) => (x + S[0].v[j]) / 2); return { v, e: err(v) }; }); } }
+    S.sort((a, b) => a.e - b.e); if (!best || S[0].e < best.e) best = S[0];
+  }
+  const p = dec(best.v), out = { einf: p[0], poles: [{ w0: 0, g: p[2], s: p[1] * p[1] }, { w0: p[4], g: p[5], s: p[3] * p[4] * p[4] }].filter(q => q.s > 1e-9), err: Math.sqrt(best.e), eps: w => drude(p, w) };
+  fits.set(key, out); return out;
+};
+const material = (m, sim) => {
+  if (m && m.mat === 'pec') return { pec: true, eps: 1, s: 0 };
+  const { n, k } = nkOf(m, sim.lam), re = n * n - k * k, im = 2 * n * k; if (re < 0.5 && k > 0.3) { const [a, b] = FD.band(sim), f = FD.fitMetal(m, a, b); return { metal: f, eps: f.einf, s: 0 }; }
+  return { eps: Math.max(re, 0.5), s: im * 2 * PI / sim.lam };
+};
+FD.band = sim => { const b = U.clamp(+sim.band || 0.2 * sim.lam, 0.002 * sim.lam, 1.2 * sim.lam); return [sim.lam - b / 2, sim.lam + b / 2]; };
+
+/* ═════════ shapes ═════════ */
+FD.SHAPES = { rect: 'Rectangle', circle: 'Disc', ring: 'Ring', arc: 'Bend (ring section)', sbend: 'S-bend', poly: 'Polygon', lattice: 'Lattice of discs' };
+const D2R = PI / 180;
+/* is the point (µm) inside the shape? */
+FD.inside = (s, x, y) => {
+  let u = x - s.x, v = y - s.y; if (s.rot) { const c = Math.cos(s.rot * D2R), q = Math.sin(s.rot * D2R), t = u * c + v * q; v = -u * q + v * c; u = t; }
+  switch (s.type) {
+    case 'rect': return Math.abs(u) <= s.w / 2 && Math.abs(v) <= s.h / 2;
+    case 'circle': return u * u + v * v <= s.r * s.r;
+    case 'ring': { const r = Math.hypot(u, v); return Math.abs(r - s.r) <= s.w / 2; }
+    case 'arc': { const r = Math.hypot(u, v); if (Math.abs(r - s.r) > s.w / 2) return false; const a = ((Math.atan2(v, u) / D2R - s.a0) % 360 + 360) % 360; return a <= s.a1 - s.a0; }
+    case 'sbend': { if (Math.abs(u) > s.w / 2) return false; const t = u / s.w + 0.5, sl = s.dy * PI / s.w / 2 * Math.sin(PI * t); return Math.abs(v - s.dy / 2 * -Math.cos(PI * t)) <= s.h / 2 * Math.sqrt(1 + sl * sl); }
+    case 'poly': { let c = false; const P = s.pts; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > v) !== (P[j][1] > v) && u < (P[j][0] - P[i][0]) * (v - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; }
+    case 'lattice': {
+      const hex = s.lat === 'hex', ry = hex ? s.a * Math.sqrt(3) / 2 : s.a, j0 = v / ry + (s.ny - 1) / 2;
+      for (let j = Math.floor(j0); j <= Math.floor(j0) + 1; j++) { if (j < 0 || j >= s.ny) continue; const off = hex && j % 2 ? 0.5 : 0, i0 = u / s.a + (s.nx - 1) / 2 - off; for (let i = Math.floor(i0); i <= Math.floor(i0) + 1; i++) { if (i < 0 || i >= s.nx || (s.skip && s.skip.has ? s.skip.has(i + ',' + j) : FD.skipped(s, i, j))) continue; const p = (i - i0) * s.a, q = (j - j0) * ry; if (p * p + q * q <= s.r * s.r) return true; } }
+      return false; }
+  }
+  return false;
+};
+/* removed discs of a lattice: "i,j; i,j" with 1-based numbers, * for a whole row or column, a-b for a range */
+FD.skipped = (s, i, j) => { if (!s.skip) return false; const hit = (t, v) => { t = t.trim(); if (t === '*') return true; const [a, b] = t.split('-').map(Number); return b ? v >= a && v <= b : v === a; }; return String(s.skip).split(';').some(q => { const [a, b] = q.split(','); return a && b && hit(a, i + 1) && hit(b, j + 1); }); };
+const prepared = sim => sim.shapes.filter(s => !s.hidden).map(s => { if (s.type !== 'lattice' || !s.skip) return s; const set = new Set(); for (let j = 0; j < s.ny; j++) for (let i = 0; i < s.nx; i++) if (FD.skipped(s, i, j)) set.add(i + ',' + j); return Object.assign({}, s, { skip: set }); });
+
+/* ═════════ slab modes of a column ═════════
+   Ez: φ″ + k²εφ = β²φ.  Hz: ε(φ′/ε)′ + k²εφ = β²φ. eps at the rows, epsH between row j − 1 and j */
+FD.mode = (eps, epsH, dy, lam, order = 0, ez = true) => {
+  const n = eps.length, k2 = Math.pow(2 * PI / lam, 2), d = new Float64Array(n), e = new Float64Array(n), m = new Float64Array(n), h2 = 1 / (dy * dy);
+  for (let j = 0; j < n; j++) { const a = ez ? 1 : 1 / epsH[j], b = ez ? 1 : 1 / epsH[Math.min(n - 1, j + 1)]; d[j] = -(a + b) * h2 + k2 * (ez ? eps[j] : 1); e[j] = a * h2; m[j] = ez ? 1 : 1 / eps[j]; }       // e[j] couples j − 1 and j
+  const above = mu => { let c = 0, q = d[0] - mu * m[0]; if (q > 0) c++; for (let j = 1; j < n; j++) { q = d[j] - mu * m[j] - e[j] * e[j] / (q || 1e-300); if (q > 0) c++; } return c; };
+  let lo = k2 * Math.max(eps[0], eps[n - 1]), hi = k2 * Math.max(...eps); if (above(lo) <= order) return null; for (let i = 0; i < 80; i++) { const q = (lo + hi) / 2; if (above(q) > order) lo = q; else hi = q; }
+  const mu = (lo + hi) / 2 * (1 + 1e-13); let v = new Float64Array(n).map((_, j) => Math.exp(-Math.pow((j - n / 2) / n * 4, 2)) * (1 + 0.3 * Math.sin(j * 0.7)));
+  for (let it = 0; it < 4; it++) { // inverse iteration (Thomas)
+    const c = new Float64Array(n), r = new Float64Array(n); let b = d[0] - mu * m[0]; c[0] = (n > 1 ? e[1] : 0) / b; r[0] = v[0] * m[0] / b; for (let j = 1; j < n; j++) { b = d[j] - mu * m[j] - e[j] * c[j - 1]; c[j] = (j < n - 1 ? e[j + 1] : 0) / (b || 1e-300); r[j] = (v[j] * m[j] - e[j] * r[j - 1]) / (b || 1e-300); }
+    for (let j = n - 2; j >= 0; j--) r[j] -= c[j] * r[j + 1]; const mx = r.reduce((a, q) => Math.max(a, Math.abs(q)), 0); v = r.map(q => q / mx);
+  }
+  let i0 = 0; for (let j = 0; j < n; j++) if (Math.abs(v[j]) > Math.abs(v[i0])) i0 = j; const s = Math.sign(v[i0]); return { neff: Math.sqrt(mu / k2), f: Array.from(v, q => q * s) };
+};
+
+/* ═════════ from the description to the grid ═════════ */
+FD.nmax = sim => Math.max(1, ...[sim.bg].concat(sim.shapes.filter(s => !s.hidden).map(s => s.m)).map(m => { const q = nkOf(m, sim.lam); return q.k > q.n ? 1 : q.n; }));
+FD.grid = sim => {
+  const metal = sim.shapes.some(s => { const q = nkOf(s.m, sim.lam); return !s.hidden && s.m.mat !== 'pec' && q.k > q.n; }), l = FD.band(sim)[0], dx = sim.dx > 0 ? +sim.dx : metal ? Math.min(sim.lam / 100, l / FD.nmax(sim) / (sim.res || 16)) : l / FD.nmax(sim) / (sim.res || 16);
+  const nx = Math.max(16, Math.round(sim.w / dx)), d = sim.w / nx, ny = Math.max(sim.per ? 1 : 16, Math.round(sim.h / d)), np = Math.max(12, Math.min(40, Math.round(0.5 * sim.lam / d))); return { dx: d, nx, ny, np, Nx: nx + 2 * np, Ny: sim.per ? ny : ny + 2 * np, cells: (nx + 2 * np) * (sim.per ? ny : ny + 2 * np) };
+};
+FD.compile = sim => {
+  const { dx, nx, ny, np, Nx, Ny } = FD.grid(sim), ez = sim.pol !== 'Hz', per = !!sim.per, y0 = per ? 0 : np, dt = 0.98 * dx / Math.SQRT2, N = Nx * (Ny + 1), sh = prepared(sim), warn = [];
+  const mats = [material(sim.bg, sim)].concat(sh.map(s => material(s.m, sim))), W = sim.w / 2, HH = ny * dx / 2, cx = x => U.clamp(x, -W + 1e-9, W - 1e-9), cy = y => (per ? ((y + HH) % (2 * HH) + 2 * HH) % (2 * HH) - HH : U.clamp(y, -HH + 1e-9, HH - 1e-9));
+  const at = (x, y) => { x = cx(x); y = cy(y); for (let i = sh.length - 1; i >= 0; i--) if (FD.inside(sh[i], x, y)) return i + 1; return 0; };
+  const X = i => (i - np) * dx - W, Y = j => (j - y0 + 0.5) * dx - HH;
+  // one set of E nodes: cell averages, metal cells
+  const node = (ox, oy, comp) => {
+    const ca = new Float32Array(N), cb = new Float32Array(N), eps = new Float32Array(N), cells = {};
+    for (let j = 0; j < Ny; j++) for (let i = 0; i < Nx; i++) {
+      const k = j * Nx + i, x = X(i) + ox * dx, y = Y(j) + oy * dx, h = dx * 0.49, c = at(x, y); let M = mats[c], e = M.eps, s = M.s;
+      const q = [at(x - h, y - h), at(x + h, y - h), at(x - h, y + h), at(x + h, y + h)];
+      if (!M.pec && !M.metal && q.some(v => v !== c)) {
+        let se = 0, si = 0, ss = 0, gx = 0, gy = 0, n = 0; for (let b = 0; b < 6; b++) for (let a = 0; a < 6; a++) { const u = (a - 2.5) / 6, v = (b - 2.5) / 6, m = mats[at(x + u * dx, y + v * dx)]; if (m.metal || m.pec) continue; se += m.eps; si += 1 / m.eps; ss += m.s; gx += u * m.eps; gy += v * m.eps; n++; }
+        se /= n; si /= n; s = ss / n; if (comp == null || !(gx * gx + gy * gy > 0)) e = se; else { const p = (comp === 0 ? gx * gx : gy * gy) / (gx * gx + gy * gy); e = 1 / (p * si + (1 - p) / se); }
+      }
+      eps[k] = e; if (M.pec) continue; const a = s * dt / (2 * e); ca[k] = (1 - a) / (1 + a); cb[k] = dt / (e * dx) / (1 + a); if (M.metal) (cells[c] = cells[c] || []).push(k);
+    }
+    return { ca, cb, eps, cells };
+  };
+  const a = ez ? node(0, 0, null) : node(0.5, -0.5, 0), b = ez ? null : node(0, 0, 1), disp = [];
+  [a, b].forEach((q, on) => q && Object.keys(q.cells).forEach(c => { const f = mats[c].metal, idx = Int32Array.from(q.cells[c]); f.poles.forEach(p => { const g = p.g * dt / 2, d = 1 + g; disp.push({ on, idx, a: (2 - p.w0 * p.w0 * dt * dt) / d, b: -(1 - g) / d, c: p.s * dt * dt / d, inv: 1 / f.einf }); }); if (f.err > 0.05) warn.push(`${RNBX.thinfilm.name(sh[c - 1].m.mat)}: the fitted ε is off by about ${Math.round(f.err * 100)} % in this band. A narrower band fits better.`); }));
+  // source
+  const [l1, l2] = FD.band(sim), w0 = PI * (1 / l1 + 1 / l2), dw = PI * (1 / l1 - 1 / l2) * 2, S = sim.src || { type: 'dipole', x: 0, y: 0 }, w = sim.cw ? 2 * PI / sim.lam : w0, tau = 1 / (dw * 0.55), src = { w, tau, t0: 4.5 * tau, end: 9 * tau, cw: !!sim.cw, ramp: 8 * sim.lam };
+  const col = x => U.clamp(Math.round((x + W) / dx) + np, np + 4, Nx - np - 5), row = y => U.clamp(Math.round((y + HH) / dx - 0.5) + y0, y0, y0 + ny - 1); let neff = null;
+  const E = ez ? a : b;                                  // ε at the rows of the source column
+  if (S.type === 'dipole') { src.k = row(S.y) * Nx + col(S.x); src.line = false; }
+  else {
+    const i = col(S.x), eps = Array.from({ length: Ny }, (_, j) => E.eps[j * Nx + i]); src.line = true; src.i = i; let f;
+    if (S.type === 'mode') {
+      const hh = Math.max(4, Math.round((S.h || 2) / dx / 2)), c = row(S.y || 0), j1 = Math.max(0, c - hh), j2 = Math.min(Ny - 1, c + hh), e = eps.slice(j1, j2 + 1), eh = e.map((q, j) => (ez || !j ? q : a.eps[(j1 + j) * Nx + i])), m = FD.mode(e, eh, dx, sim.lam, S.order || 0, ez);
+      if (!m) return { error: S.order ? `This waveguide does not carry a mode of order ${S.order} at ${U.fmt(sim.lam, 3)} µm.` : 'There is no guided mode at the source. Put the source on a waveguide whose index is higher than its surroundings, or make its window wider.' };
+      neff = m.neff; src.rows = [j1, j2]; f = new Array(Ny).fill(0); m.f.forEach((q, j) => { f[j1 + j] = q; });
+    } else { neff = Math.sqrt(eps[row(S.y || 0)]); const ww = +S.w || 0; f = eps.map((_, j) => (S.type === 'plane' ? 1 : Math.exp(-Math.pow((Y(j) - (S.y || 0)) / ww, 2)))); if (S.type === 'beam' && S.angle && !per) { const s = Math.sin(S.angle * D2R); src.lag = Float64Array.from({ length: Ny }, (_, j) => neff * s * (Y(j) - (S.y || 0))); } }
+    const ct = S.type === 'beam' && S.angle && !per ? Math.cos(S.angle * D2R) : 1;
+    src.f = Float64Array.from(f); src.g = Float64Array.from(f, (q, j) => q * neff * ct / (ez ? 1 : eps[j])); src.half = dx * neff * ct / 2;       // f: Ez or Hz; g: its partner
+  }
+  // flux monitors: vertical or horizontal lines, boxes (outward)
+  const L = [], line = (v, c, p1, p2, sg, into, shut) => { const lo = v ? row(Math.min(p1, p2)) : col(Math.min(p1, p2)), hi = v ? row(Math.max(p1, p2)) : col(Math.max(p1, p2)), q = v ? col(c) : row(c); for (let i = lo; i <= (shut && !ez ? hi - 1 : hi); i++) { const k = v ? i * Nx + q : q * Nx + i, up = q > 0 ? q - 1 : per ? Ny - 1 : 0; into.idx.push(k); into.back.push(v ? k - 1 : up * Nx + i); into.sg.push(shut && ez && (i === lo || i === hi) ? sg / 2 : sg); } };      // shut: sides of a box meet at the corners without counting them twice
+  const mk = (v, name) => { const m = { v, name, idx: [], back: [], sg: [] }; L.push(m); return m; }, full = (i, name, [a, b] = [0, Ny - 1]) => { const m = mk(true, name); for (let j = a; j <= b; j++) { m.idx.push(j * Nx + i); m.back.push(j * Nx + i - 1); m.sg.push(ez ? -1 : 1); } }, sv = ez ? -1 : 1, sh_ = ez ? 1 : -1;
+  const box = (name, x, y, bw, bh) => { const v = mk(true, name + '|v'), h = mk(false, name + '|h'); line(true, x - bw / 2, y - bh / 2, y + bh / 2, -sv, v, true); line(true, x + bw / 2, y - bh / 2, y + bh / 2, sv, v, true); line(false, y - bh / 2, x - bw / 2, x + bw / 2, -sh_, h, true); line(false, y + bh / 2, x - bw / 2, x + bw / 2, sh_, h, true); };
+  if (src.line) { full(src.i + 2, '#in', src.rows); full(src.i - 2, '#back', src.rows); } else { const r = 4 * dx; box('#src', X(src.k % Nx), Y(Math.floor(src.k / Nx)), 2 * r, 2 * r); }
+  (sim.mons || []).forEach((m, q) => { if (m.kind === 'box') box('m' + q, m.x, m.y, m.w, m.h); else line(m.kind !== 'h', m.kind !== 'h' ? m.x : m.y, (m.kind !== 'h' ? m.y : m.x) - m.l / 2, (m.kind !== 'h' ? m.y : m.x) + m.l / 2, m.kind !== 'h' ? sv : sh_, mk(m.kind !== 'h', 'm' + q)); });
+  const nl = sim.cw ? 1 : U.clamp(sim.points || 101, 2, 401), lams = Array.from({ length: nl }, (_, i) => (nl === 1 ? sim.lam : 1 / (1 / l1 + (1 / l2 - 1 / l1) * i / (nl - 1)))), dec = Math.max(1, Math.floor(l1 / 8 / dt)), auto = Math.round((40 * (sim.w + sim.h) * FD.nmax(sim) + src.end) / dt);
+  const steps = sim.time > 0 ? Math.round(sim.time / FD.FS / dt) : sim.cw ? Math.round((6 * (sim.w + sim.h) * FD.nmax(sim) + src.ramp) / dt) : auto, pr = sim.probe ? [row(sim.probe.y) * Nx + col(sim.probe.x)] : src.line ? [] : [src.k];
+  return { Nx, Ny, dx, dt, ez, per, np, src, lams, dec, steps, tol: sim.tol || 1e-6, nb: Math.sqrt(mats[0].eps), lam0: sim.lam, mapLam: sim.mapLam || sim.lam, from: sim.cw ? steps - Math.round(Math.max(2, Math.floor(steps * dt * 0.25 / sim.lam)) * sim.lam / dt) : 0, probes: pr, ca: a.ca, cb: a.cb, ca2: b && b.ca, cb2: b && b.cb, disp, mons: L.map(m => ({ v: m.v, idx: Int32Array.from(m.idx), back: Int32Array.from(m.back), sg: Float64Array.from(m.sg) })), names: L.map(m => m.name), neff, warn, nx, ny };
+};
+
+/* ═════════ results ═════════ */
+FD.report = (sim, job, d) => {
+  const flux = d.flux;
+  const get = n => { const i = job.names.indexOf(n); return i < 0 ? null : flux[i]; }, sum = n => { const v = get(n + '|v'), h = get(n + '|h'); return v ? v.map((q, i) => q + h[i]) : get(n); };
+  const inn = get('#in'), bk = get('#back'), P0 = inn ? inn.map((q, i) => q - bk[i]) : sum('#src'), out = { x: job.lams, P0, series: [] };
+  if (job.from && !d.info.got) return Object.assign(out, { P0: null });
+  if (inn) out.R = bk.map((q, i) => -q / P0[i]);
+  (sim.mons || []).forEach((m, i) => { const f = sum('m' + i); out.series.push({ name: m.name || 'Monitor ' + (i + 1), kind: m.kind, y: f.map((q, l) => (q / P0[l]) * (m.flip ? -1 : 1)) }); }); return out;
+};
+/* resonances in a ring-down: f in 1/µm (1/λ), Q from the decay between two windows */
+FD.resonances = (sig, step, t0, l1, l2) => {
+  const s = sig.slice(Math.ceil(t0 / step)), n = s.length; if (n < 200) return [];
+  const amp = (w, a, L, sharp) => { let r = 0, i = 0; for (let k = 0; k < L; k++) { const c = 2 * PI * k / (L - 1), g = sharp ? 0.35875 - 0.48829 * Math.cos(c) + 0.14128 * Math.cos(2 * c) - 0.01168 * Math.cos(3 * c) : 0.5 - 0.5 * Math.cos(c), t = (a + k) * step, v = s[a + k] * g; r += v * Math.cos(w * t); i += v * Math.sin(w * t); } return [r, i]; };
+  const lo = 2 * PI / l2, hi = 2 * PI / l1, M = Math.min(3000, Math.max(300, Math.ceil((hi - lo) * n * step / PI * 1.5))), T = Math.min(n, 60000), sp = []; for (let q = 0; q <= M; q++) { const [r, i] = amp(lo + (hi - lo) * q / M, 0, T, true); sp.push(Math.hypot(r, i)); } const mx = Math.max(...sp), out = [];
+  for (let q = 1; q < M; q++) {
+    if (!(sp[q] > sp[q - 1] && sp[q] >= sp[q + 1] && sp[q] > mx * 0.004)) continue; let w = lo + (hi - lo) * q / M, best = null;
+    for (let L = Math.floor(n / 2); L * step > 6 * 2 * PI / w; L = Math.floor(L / 2)) {
+      let v = w, g = 0, ok = true; for (let it = 0; it < 4; it++) { const a = amp(v, 0, L), b = amp(v, L, L), A = Math.hypot(...a), B = Math.hypot(...b); if (!(B > A * 5e-3) || B > A * 1.02) { ok = false; break; } const ph = Math.atan2(b[1], b[0]) - Math.atan2(a[1], a[0]), d = (((ph + PI) % (2 * PI) + 2 * PI) % (2 * PI) - PI) / (L * step); if (Math.abs(d) > 0.05 * v) { ok = false; break; } v -= d; g = Math.log(A / B) / (L * step); }
+      if (ok) { best = { w: v, g }; break; }
+    }
+    if (best && best.w > lo && best.w < hi && !out.some(o => Math.abs(o.w - best.w) < 1e-3 * best.w)) out.push({ w: best.w, lam: 2 * PI / best.w, Q: best.g > 0 ? best.w / (2 * best.g) : Infinity, amp: sp[q] / mx });
+  }
+  return out.sort((a, b) => b.amp - a.amp).slice(0, 12);
+};
+const finish = (sim, job, d) => { const r = FD.report(sim, job, d); r.info = d.info; r.map = d.map; r.neff = job.neff; r.warn = job.warn.slice(); r.dx = job.dx; const [l1, l2] = FD.band(sim); r.res = !sim.cw && d.probes.length ? FD.resonances(d.probes[0], job.dt * job.dec, job.src.end, l1, l2) : []; r.probe = d.probes[0] || null; r.step = job.dt * job.dec;
+  if (d.info.state === 'bad') r.warn.push('The calculation became unstable. Use a finer grid.'); else if (d.info.state === 'time' && !sim.cw && d.info.left > 1e-3) r.warn.push(`Light was still inside when the time ran out (${(d.info.left * 100).toPrecision(2)} % of the peak energy). Sharp resonances come out too wide: give it more time.`); return r; };
+/* all at once, in this thread */
+FD.runSync = sim => { const job = FD.compile(sim); if (job.error) return job; const c = fdtdCore(job); while (c.run(2000) === 'run'); return finish(sim, job, { flux: c.flux(), info: c.info(), map: c.map(), probes: c.probes() }); };
+
+/* ═════════ in the background ═════════ */
+const workerSrc = () => `const core = ${fdtdCore.toString()}; let c = null, on = false, skip = 1, every = 4, slowT = 0;
+const step = () => { const t = performance.now(), slow = c.info().t < slowT; let s = c.run(every); while (!slow && s === 'run' && performance.now() - t < 45) s = c.run(every); return [s, slow ? Math.max(0, 16 - (performance.now() - t)) : 0]; };
+const all = x => Object.assign({ done: true, flux: c.flux(), info: c.info(), map: c.map(), probes: c.probes() }, x);
+const loop = () => { if (!on || !c) return; const [s, wait] = step(), f = c.frame(skip); postMessage({ frame: f, info: c.info() }, [f.f.buffer]); if (s !== 'run') { on = false; postMessage(all()); } else setTimeout(loop, wait); };
+onmessage = e => { const m = e.data; if (m.job) { c = core(m.job); skip = m.skip; every = m.every; slowT = m.slowT; on = true; loop(); } else if (m.pause) on = false; else if (m.go) { if (!on) { on = true; loop(); } } else if (m.stop) { on = false; postMessage(all({ stopped: true })); } };`;
+let url = null;
+/* { onFrame(frame, info, job), onDone(result), onError(text) } → { pause, go, stop, kill, job } */
+FD.start = (sim, cb) => {
+  let job; try { job = FD.compile(sim); } catch (e) { cb.onError(String(e.message || e)); return null; } if (job.error) { cb.onError(job.error); return null; }
+  const skip = Math.max(1, Math.ceil(Math.max(job.nx, job.ny) / 600)), every = Math.max(1, Math.round(sim.lam / 8 / job.dt)), slowT = sim.cw ? 1e9 : job.src.end + 1.6 * (sim.w + sim.h) * FD.nmax(sim), ctl = { job, over: false, paused: false }, end = d => { ctl.over = true; cb.onDone(finish(sim, job, d)); };
+  let w = null; try { url = url || URL.createObjectURL(new Blob([workerSrc()], { type: 'text/javascript' })); w = new Worker(url); } catch (e) { w = null; }
+  if (w) {
+    w.onmessage = e => { const d = e.data; if (ctl.dead) return; if (d.frame) cb.onFrame(d.frame, d.info, job); if (d.done) { w.terminate(); end(d); } }; w.onerror = e => { ctl.over = true; w.terminate(); if (!ctl.dead) cb.onError('The calculation stopped: ' + (e.message || 'unknown error')); };
+    w.postMessage({ job, skip, every, slowT }); Object.assign(ctl, { pause() { ctl.paused = true; w.postMessage({ pause: 1 }); }, go() { ctl.paused = false; w.postMessage({ go: 1 }); }, stop() { w.postMessage({ stop: 1 }); }, kill() { ctl.dead = ctl.over = true; w.terminate(); } }); return ctl;
+  }
+  const c = fdtdCore(job), all = () => ({ flux: c.flux(), info: c.info(), map: c.map(), probes: c.probes() }), loop = () => { if (ctl.dead || ctl.paused || ctl.over) return; const t = performance.now(); let s = 'run'; do s = c.run(every); while (s === 'run' && performance.now() - t < 40 && c.info().t > slowT); cb.onFrame(c.frame(skip), c.info(), job); if (s !== 'run') end(all()); else setTimeout(loop, 0); };
+  Object.assign(ctl, { pause() { ctl.paused = true; }, go() { ctl.paused = false; loop(); }, stop() { if (!ctl.over) end(all()); }, kill() { ctl.dead = ctl.over = true; } }); setTimeout(loop, 0); return ctl;
 };
 })();
 
@@ -22018,8 +22330,10 @@ function objectPanel(obj) {
   root.push(el('div', { class: 'insp-title' },
     el('div', { class: 'thumb', html: D.thumb(obj.type, obj.props, mode) }),
     el('div', {}, el('b', { text: obj.kindName || def.name }), el('small', { text: def.category + (obj.locked ? ' · locked' : '') }))));
-  if (obj.type === 'built' && RNBX.studio) root.push(el('div', { class: 'row', style: { margin: '6px 0 10px' } },
+  if (obj.type === 'built' && RNBX.studio) root.push(el('div', { style: { margin: '10px 14px 6px' } },
     el('button', { class: 'btn small primary', type: 'button', text: 'Open in the Part Builder', title: 'Change its shapes, faces, light sources and 3D body', onclick: () => RNBX.studio.open(obj) })));
+  if (obj.type === 'image' && obj.props.fdtd && RNBX.studio) root.push(el('div', { style: { margin: '10px 14px 6px' } },
+    el('button', { class: 'btn small primary', type: 'button', text: 'Open in Layer Studio', title: 'Change the structure and calculate its field again', onclick: () => RNBX.studio.open(obj) })));
   const ro = readout(obj);
   const params = def.params.filter(p => !p.show || p.show(obj.props));
   const set = objSetter([obj]);
@@ -23946,12 +24260,12 @@ const change = (fn, key, structural) => { step(key); fn(); save(); structural ? 
 /* ---------- open / close ---------- */
 ST.isOpen = () => !!root;
 ST.mode = 'layers';
-const PS = () => RNBX.patternStudio, PB = () => RNBX.partBuilder, PP = () => RNBX.particleStudio;
+const PS = () => RNBX.patternStudio, PB = () => RNBX.partBuilder, PP = () => RNBX.particleStudio, FS = () => RNBX.fieldStudio;
 /* the workspace behind each tab other than Layers */
-const WS = m => (m === 'pattern' ? PS() : m === 'part' ? PB() : m === 'particles' ? PP() : null);
+const WS = m => (m === 'pattern' ? PS() : m === 'part' ? PB() : m === 'particles' ? PP() : m === 'fields' ? FS() : null);
 ST.open = (obj, mode) => {
   if (root) ST.close();
-  if (obj && obj.type === 'ucell') { ST.mode = 'pattern'; PS().load(obj); obj = null; } else if (obj && obj.type === 'built') { ST.mode = 'part'; PB().load(obj); obj = null; } else if (obj && obj.type === 'layers') ST.mode = 'layers'; else if (mode) ST.mode = mode;
+  if (obj && obj.type === 'ucell') { ST.mode = 'pattern'; PS().load(obj); obj = null; } else if (obj && obj.type === 'built') { ST.mode = 'part'; PB().load(obj); obj = null; } else if (obj && obj.props.fdtd) { ST.mode = 'fields'; FS().load(obj); obj = null; } else if (obj && obj.type === 'layers') ST.mode = 'layers'; else if (mode) ST.mode = mode;
   if (WS(ST.mode) && !WS(ST.mode).loaded()) WS(ST.mode).load(null);
   target = obj && obj.type === 'layers' ? obj : null;
   d = target ? ST.fromProps(target.props) : (d || load() || PRESETS.find(p => p.id === 'mim').make());
@@ -23962,7 +24276,7 @@ ST.open = (obj, mode) => {
   render();
   U.track('studio-open');
 };
-ST.close = () => { if (!root) return; save(); if (PS()) PS().closed(); if (PB()) PB().closed(); if (PP()) PP().closed(); root.remove(); root = null; mapToken++; document.removeEventListener('keydown', onKey, true); };
+ST.close = () => { if (!root) return; save(); if (PS()) PS().closed(); if (PB()) PB().closed(); if (PP()) PP().closed(); if (FS()) FS().closed(); root.remove(); root = null; mapToken++; document.removeEventListener('keydown', onKey, true); };
 ST.design = () => d;
 ST.setDesign = v => { step(); d = v; save(); if (root) render(); };
 const onKey = e => {
@@ -23982,8 +24296,8 @@ const doRedo = () => { if (!redo.length) return; undo.push(JSON.stringify(d)); d
 /* ---------- layout ---------- */
 let views = {};
 /* Layers | Pattern switch in the header */
-ST.tabs = () => el('div', { class: 'seg st-tabs', role: 'tablist' }, [['layers', 'Layers'], ['pattern', 'Pattern'], ['particles', 'Particles'], ['part', 'Part']].map(([m, t]) =>
-  el('button', { type: 'button', class: ST.mode === m ? 'active' : '', 'aria-selected': String(ST.mode === m), title: m === 'layers' ? 'Flat films and multilayers' : m === 'pattern' ? 'Periodic structures: gratings, metasurfaces (one unit cell)' : m === 'particles' ? 'Nanoparticles and dimers: exact Mie theory, near field, SERS hot spots' : 'Part Builder: draw your own component, give its faces an optical job, use it in the figure', text: t,
+ST.tabs = () => el('div', { class: 'seg st-tabs', role: 'tablist' }, [['layers', 'Layers'], ['pattern', 'Pattern'], ['particles', 'Particles'], ['fields', 'Fields'], ['part', 'Part']].map(([m, t]) =>
+  el('button', { type: 'button', class: ST.mode === m ? 'active' : '', 'aria-selected': String(ST.mode === m), title: m === 'fields' ? 'Waveguides, rings, photonic crystals: draw it and watch the light (Maxwell in 2D)' : m === 'layers' ? 'Flat films and multilayers' : m === 'pattern' ? 'Periodic structures: gratings, metasurfaces (one unit cell)' : m === 'particles' ? 'Nanoparticles and dimers: exact Mie theory, near field, SERS hot spots' : 'Part Builder: draw your own component, give its faces an optical job, use it in the figure', text: t,
     onclick: () => { if (ST.mode === m) return; ST.mode = m; if (WS(m) && !WS(m).loaded()) WS(m).load(null); render(); } })));
 ST.rerender = () => render();
 function render() {
@@ -25992,6 +26306,257 @@ function insertDialog() {
 
 </script>
 <script>
+/* js/ui/fields.js */
+/* ═══════════════════════════════════════════════════════════
+   RNBeamX — ui/fields.js
+   Layer Studio ▸ Fields: draw a photonic structure and send light
+   through it. Maxwell's equations in 2D (engine/fdtd.js).
+
+   • shapes, source, flux monitors and a probe on a drawing board:
+     add, drag, nudge with the arrow keys, or type the numbers;
+   • the field while it is being calculated, and the movie afterwards;
+     the wave at one wavelength (looping) and |E|²;
+   • transmission and reflection spectra, resonances with their Q;
+   • picture and spectrum into the figure, GIF, CSV.
+   A design is the plain data of engine/fdtd.js plus a name (µm).
+═══════════════════════════════════════════════════════════ */
+(function () {
+'use strict';
+const RNBX = window.RNBX, U = RNBX.util, S = RNBX.state, D = RNBX.dom, el = D.el;
+const FS = RNBX.fieldStudio = {};
+const ST = () => RNBX.studio, UI = () => RNBX.studio.ui, TF = () => RNBX.thinfilm, FD = () => RNBX.fdtd;
+const KEY = 'rnbx-fields-v1', COL = ['#2166ac', '#1b9e77', '#e08214', '#7b3294', '#666666', '#c51b7d'], RCOL = '#d62728';
+const M = (mat, n, k) => (mat === 'custom' ? { mat, n, k: k || 0 } : { mat }), SI = M('custom', 3.476), OX = M('custom', 1.444), AIR = M('air'), PEC = { mat: 'pec' };
+const rect = (x, y, w, h, m, o) => Object.assign({ type: 'rect', x, y, w, h, m }, o), disc = (x, y, r, m) => ({ type: 'circle', x, y, r, m }), V = (name, x, y, l, o) => Object.assign({ kind: 'v', name, x, y, l }, o), Hm = (name, x, y, l, o) => Object.assign({ kind: 'h', name, x, y, l }, o);
+const base = o => Object.assign({ name: '', w: 8, h: 4, bg: AIR, pol: 'Ez', per: false, lam: 1.55, band: 0.3, cw: false, res: 14, time: 0, src: { type: 'mode', x: -3.5, y: 0, h: 2, w: 1, order: 0, angle: 0 }, shapes: [], mons: [], probe: null }, o);
+const lensPts = (r, t, n = 14) => { const a = Math.asin(Math.min(1, r / ((r * r + t * t) / (2 * t)))), R = (r * r + t * t) / (2 * t), p = [[0, -r]]; for (let i = 0; i <= n; i++) { const q = -a + 2 * a * i / n; p.push([+(R * Math.cos(q) - R + t).toFixed(4), +(R * Math.sin(q)).toFixed(4)]); } p.push([0, r]); return p; };
+
+const PRESETS = FS.PRESETS = [
+  { id: 'guide', name: 'Silicon waveguide', make: () => base({ name: 'Silicon waveguide', w: 8, h: 3, bg: OX, shapes: [rect(0, 0, 8, 0.4, SI)], mons: [V('Through', 3.4, 0, 2.4)] }) },
+  { id: 'bend', name: 'Waveguide bend', make: () => base({ name: 'Waveguide bend', w: 6, h: 6, bg: OX, src: { type: 'mode', x: -2.6, y: -1.5, h: 2, order: 0 }, shapes: [rect(-1.75, -1.5, 2.5, 0.4, SI), { type: 'arc', x: -0.5, y: 0.5, r: 2, w: 0.4, a0: -90, a1: 0, m: SI }, rect(1.5, 1.75, 0.4, 2.5, SI)], mons: [Hm('Through the bend', 1.5, 2.6, 2.4)] }) },
+  { id: 'coupler', name: 'Directional coupler', make: () => base({ name: 'Directional coupler', w: 12, h: 4.5, bg: OX, src: { type: 'mode', x: -5.6, y: -1.03, h: 1.6, order: 0 }, shapes: [rect(-5.25, -1.03, 1.5, 0.35, SI), { type: 'sbend', x: -3.25, y: -0.64, w: 2.5, h: 0.35, dy: 0.78, m: SI }, rect(0, -0.25, 4, 0.35, SI), { type: 'sbend', x: 3.25, y: -0.64, w: 2.5, h: 0.35, dy: -0.78, m: SI }, rect(5.25, -1.03, 1.5, 0.35, SI), rect(-5.25, 1.03, 1.5, 0.35, SI), { type: 'sbend', x: -3.25, y: 0.64, w: 2.5, h: 0.35, dy: -0.78, m: SI }, rect(0, 0.25, 4, 0.35, SI), { type: 'sbend', x: 3.25, y: 0.64, w: 2.5, h: 0.35, dy: 0.78, m: SI }, rect(5.25, 1.03, 1.5, 0.35, SI)], mons: [V('Same guide', 5.5, -1.03, 1.6), V('Other guide', 5.5, 1.03, 1.6)] }) },
+  { id: 'ring', name: 'Ring resonator (add–drop)', make: () => base({ name: 'Ring resonator', w: 6, h: 5.2, bg: OX, band: 0.16, res: 12, points: 201, time: 2500, src: { type: 'mode', x: -2.6, y: -1.9, h: 1.4, order: 0 }, shapes: [rect(0, -1.9, 6, 0.3, SI), rect(0, 1.9, 6, 0.3, SI), { type: 'ring', x: 0, y: 0, r: 1.5, w: 0.3, m: SI }], mons: [V('Through', 2.5, -1.9, 1.4), V('Drop', -2.5, 1.9, 1.4, { flip: true })], probe: { x: 1.5, y: 0 } }) },
+  { id: 'splitter', name: 'Y-splitter', make: () => base({ name: 'Y-splitter', w: 8, h: 3.8, bg: OX, src: { type: 'mode', x: -3.6, y: 0, h: 1.6, order: 0 }, shapes: [rect(-3.45, 0, 1.1, 0.3, SI), { type: 'poly', x: -2.5, y: 0, pts: [[-0.5, -0.15], [0.5, -0.3], [0.5, 0.3], [-0.5, 0.15]], m: SI }, { type: 'sbend', x: -0.5, y: 0.525, w: 3, h: 0.3, dy: 0.75, m: SI }, { type: 'sbend', x: -0.5, y: -0.525, w: 3, h: 0.3, dy: -0.75, m: SI }, rect(2.5, 0.9, 3, 0.3, SI), rect(2.5, -0.9, 3, 0.3, SI)], mons: [V('Upper arm', 3.5, -0.9, 1.4), V('Lower arm', 3.5, 0.9, 1.4)] }) },
+  { id: 'grating', name: 'Resonant grating (periodic)', make: () => base({ name: 'Resonant grating', w: 5, h: 0.86, per: true, bg: AIR, band: 0.4, res: 20, points: 201, time: 4000, src: { type: 'plane', x: -1.8, y: 0 }, shapes: [rect(1.55, 0, 2.1, 4, M('custom', 1.444)), rect(0.25, 0, 0.5, 0.43, M('custom', 2.2)), rect(0.4, 0, 0.2, 4, M('custom', 2.2))], mons: [V('Transmitted', 2.1, 0, 0.86)] }) },
+  { id: 'phcguide', name: 'Photonic-crystal bend', make: () => base({ name: 'Photonic-crystal bend', w: 7.8, h: 7.8, bg: AIR, band: 0.25, src: { type: 'mode', x: -3.6, y: -1.2, h: 1.1, order: 0 }, res: 10, time: 1500, shapes: [rect(-3.6, -1.2, 0.6, 0.3, SI), { type: 'lattice', x: 0.3, y: 0, a: 0.6, r: 0.12, nx: 12, ny: 13, lat: 'sq', skip: '1-9,5; 9,5-13', m: M('custom', 3.4) }], mons: [Hm('Around the corner', 1.8, 3.8, 1.1)] }) },
+  { id: 'cavity', name: 'Photonic-crystal cavity', make: () => base({ name: 'Photonic-crystal cavity', w: 5.6, h: 5.6, bg: AIR, lam: 1.52, band: 0.36, res: 10, time: 2500, src: { type: 'dipole', x: 0.05, y: 0 }, shapes: [{ type: 'lattice', x: 0, y: 0, a: 0.6, r: 0.12, nx: 9, ny: 9, lat: 'sq', skip: '5,5', m: M('custom', 3.0) }], probe: { x: 0, y: 0.05 } }) },
+  { id: 'gold', name: 'Gold nanodisc pair (plasmon)', make: () => base({ name: 'Gold nanodisc pair', w: 1.2, h: 1.2, bg: AIR, pol: 'Hz', lam: 0.6, band: 0.3, dx: 0.004, src: { type: 'beam', x: -0.5, y: 0, w: 0.45, angle: 0 }, shapes: [disc(0, -0.05, 0.04, M('Au')), disc(0, 0.05, 0.04, M('Au'))], mons: [{ kind: 'box', name: 'Absorbed', x: 0, y: 0, w: 0.16, h: 0.26, flip: true }] }) },
+  { id: 'lens', name: 'Microlens focus', make: () => base({ name: 'Microlens', w: 14, h: 8, bg: AIR, lam: 0.8, band: 0.1, cw: true, res: 12, src: { type: 'beam', x: -6.4, y: 0, w: 3, angle: 0 }, shapes: [{ type: 'poly', x: -5, y: 0, pts: lensPts(3.4, 1.5), m: M('custom', 1.5) }] }) },
+  { id: 'slits', name: 'Double slit', make: () => base({ name: 'Double slit', w: 12, h: 10, bg: AIR, lam: 0.6, band: 0.1, cw: true, res: 12, src: { type: 'beam', x: -5.5, y: 0, w: 3, angle: 0 }, shapes: [rect(-4, -3.45, 0.2, 3.3, PEC), rect(-4, 0, 0.2, 1.6, PEC), rect(-4, 3.45, 0.2, 3.3, PEC)] }) },
+  { id: 'tir', name: 'Total internal reflection', make: () => base({ name: 'Total internal reflection', w: 10, h: 7, bg: AIR, lam: 0.8, band: 0.1, cw: true, res: 12, src: { type: 'beam', x: -4.6, y: 2, w: 1.1, angle: -45 }, shapes: [rect(0, 1.2, 10, 4.6, M('custom', 1.5))] }) },
+];
+
+/* ---------- state ---------- */
+let d = null, root = null, views = {}, undo = [], redo = [], lastKey = '', lastAt = 0, sel = null, tool = '', ctl = null, res = null, frames = [], stride = 1, seen = 0, last = null, peak = 0, view = 'movie', logI = false, play = null, target = null, err = '', live = null, auto = false;
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch (e) { /* optional */ } };
+const load = () => { try { const v = JSON.parse(localStorage.getItem(KEY) || 'null'); return v && v.shapes && v.src ? v : null; } catch (e) { return null; } };
+const kill = () => { if (ctl && !ctl.over) ctl.kill(); ctl = null; stopPlay(); };
+const dirty = () => { kill(); res = null; frames = []; last = null; err = ''; live = null; };
+const stopPlay = () => { if (play) { cancelAnimationFrame(play.raf); play = null; } };
+FS.loaded = () => !!d; FS.design = () => d; FS.result = () => res; FS.running = () => !!(ctl && !ctl.over);
+FS.load = obj => { if (obj && obj.props && obj.props.fdtd) { target = obj; d = U.deepClone(obj.props.fdtd); dirty(); } else { target = null; d = d || load() || PRESETS[0].make(); } undo = []; redo = []; sel = null; };
+FS.setDesign = (v, run) => { step(); d = v; sel = null; save(); dirty(); if (root) FS.render(root); if (run) FS.run(); };
+FS.closed = () => { kill(); root = null; target = null; };
+const step = key => { const now = Date.now(); if (!(key && key === lastKey && now - lastAt < 900)) { undo.push(JSON.stringify(d)); if (undo.length > 120) undo.shift(); redo = []; } lastKey = key || ''; lastAt = now; };
+const swap = (a, b) => { if (!a.length) return; b.push(JSON.stringify(d)); d = JSON.parse(a.pop()); lastKey = ''; sel = null; save(); dirty(); FS.render(root); };
+FS.undo = () => swap(undo, redo); FS.redo = () => swap(redo, undo);
+const change = (fn, key, what) => { step(key); fn(); save(); dirty(); if (what === 'list') buildLeft(); draw(); results(); };
+const item = () => (!sel ? null : sel.k === 'shape' ? d.shapes[sel.i] : sel.k === 'mon' ? d.mons[sel.i] : sel.k === 'src' ? d.src : d.probe);
+const removeSel = () => { const q = sel; if (!q || q.k === 'src') return; change(() => { if (q.k === 'shape') d.shapes.splice(q.i, 1); else if (q.k === 'mon') d.mons.splice(q.i, 1); else d.probe = null; sel = null; }, null, 'list'); };
+FS.key = (e, typing) => {
+  if (typing || document.querySelector('.modal-back') || !root) return false; const q = item();
+  if (e.key === 'Escape' && (tool || sel)) { tool = ''; sel = null; buildLeft(); draw(); return true; } if (!q) return false;
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSel(); return true; }
+  const m = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!m || !e.target.closest || e.target.closest('.st-left, .st-right, .st-head')) return false; e.preventDefault(); const s = e.shiftKey ? 0.1 : 0.01; change(() => { q.x = U.round(q.x + m[0] * s, 4); q.y = U.round((q.y || 0) + m[1] * s, 4); }, 'nudge', 'list'); return true;
+};
+
+/* ---------- shapes as outlines (px, from the shape's own centre) ---------- */
+const outline = (s, k) => {
+  const f = v => (v * k).toFixed(2), C = (x, y, r) => `M${f(x + r)} ${f(y)}A${f(r)} ${f(r)} 0 1 0 ${f(x - r)} ${f(y)}A${f(r)} ${f(r)} 0 1 0 ${f(x + r)} ${f(y)}Z`, P = a => 'M' + a.map(p => f(p[0]) + ' ' + f(p[1])).join('L') + 'Z';
+  switch (s.type) {
+    case 'rect': return P([[-s.w / 2, -s.h / 2], [s.w / 2, -s.h / 2], [s.w / 2, s.h / 2], [-s.w / 2, s.h / 2]]);
+    case 'circle': return C(0, 0, s.r);
+    case 'ring': return C(0, 0, s.r + s.w / 2) + C(0, 0, Math.max(0.001, s.r - s.w / 2));
+    case 'arc': { const p = [], n = 40, at = (r, q) => { const a = (s.a0 + (s.a1 - s.a0) * q / n) * Math.PI / 180; return [r * Math.cos(a), r * Math.sin(a)]; }; for (let q = 0; q <= n; q++) p.push(at(s.r + s.w / 2, q)); for (let q = n; q >= 0; q--) p.push(at(s.r - s.w / 2, q)); return P(p); }
+    case 'sbend': { const a = [], b = [], n = 40; for (let q = 0; q <= n; q++) { const t = q / n, c = -s.dy / 2 * Math.cos(Math.PI * t), sl = s.dy * Math.PI / s.w / 2 * Math.sin(Math.PI * t), h = s.h / 2 * Math.sqrt(1 + sl * sl), x = (t - 0.5) * s.w; a.push([x, c - h]); b.unshift([x, c + h]); } return P(a.concat(b)); }
+    case 'poly': return P(s.pts);
+    case 'lattice': { let o = ''; const hex = s.lat === 'hex', ry = hex ? s.a * Math.sqrt(3) / 2 : s.a; for (let j = 0; j < s.ny; j++) for (let i = 0; i < s.nx; i++) if (!FD().skipped(s, i, j)) o += C((i - (s.nx - 1) / 2 + (hex && j % 2 ? 0.5 : 0)) * s.a, (j - (s.ny - 1) / 2) * ry, s.r); return o || 'M0 0'; }
+  }
+  return 'M0 0';
+};
+const colour = m => (m.mat === 'pec' ? '#444b55' : m.mat === 'custom' ? `hsl(${215 - 30 * U.clamp((m.n - 1) / 3, 0, 1)} 45% ${U.clamp(92 - 16 * (m.n - 1), 48, 94)}%)` : m.mat === 'air' ? '#ffffff' : UI().colorOf(m.mat));
+const matName = m => (m.mat === 'pec' ? 'Perfect metal' : m.mat === 'custom' ? 'n = ' + U.round(+m.n, 4) + (m.k > 0 ? ' + ' + U.round(+m.k, 4) + 'i' : '') : TF().name(m.mat));
+
+/* ---------- colours of the field ---------- */
+const mixer = st => { const t = new Uint8Array(256 * 3); for (let i = 0; i < 256; i++) { const x = i / 255 * (st.length - 1), a = Math.min(st.length - 2, Math.floor(x)), f = x - a; for (let c = 0; c < 3; c++) t[i * 3 + c] = st[a][c] + (st[a + 1][c] - st[a][c]) * f; } return t; };
+const DIV = mixer([[5, 48, 97], [33, 102, 172], [103, 169, 207], [209, 229, 240], [255, 255, 255], [253, 219, 199], [239, 138, 98], [178, 24, 43], [103, 0, 31]]), HOT = mixer([[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]]);
+const paint = (w, h, val, lut) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const c = cv.getContext('2d'), im = c.createImageData(w, h), p = im.data; for (let i = 0; i < w * h; i++) { const q = U.clamp(Math.round(val(i) * 255), 0, 255) * 3; p[i * 4] = lut[q]; p[i * 4 + 1] = lut[q + 1]; p[i * 4 + 2] = lut[q + 2]; p[i * 4 + 3] = 255; } c.putImageData(im, 0, 0); return cv; };
+/* the picture of the chosen view (canvas in cells), or null; ph: phase or frame number */
+const picture = ph => {
+  if (view === 'int' && res && res.map) { const { w, h, I } = res.map; let mx = 0; for (const v of I) if (v > mx) mx = v; return paint(w, h, i => (logI ? 1 + Math.log10(I[i] / mx + 1e-12) / 4 : I[i] / mx), HOT); }
+  if (view === 'wave' && res && res.map) { const { w, h, re, im } = res.map; if (!res.wmax) { let m = 0; for (let i = 0; i < w * h; i++) m = Math.max(m, re[i] * re[i] + im[i] * im[i]); res.wmax = Math.sqrt(m); } const c = Math.cos(ph || 0) / res.wmax * 0.55, s = Math.sin(ph || 0) / res.wmax * 0.55; return paint(w, h, i => 0.5 + re[i] * c + im[i] * s, DIV); }
+  const f = ph != null && frames.length ? frames[U.clamp(Math.round(ph), 0, frames.length - 1)] : last; if (!f) return null; const g = 0.55 / 127 * f.m / Math.max(f.m, peak * 0.03 || 1e-30); return paint(f.w, f.h, i => 0.5 + f.q[i] * g, DIV);
+};
+const keep = f => { let m = 1e-30; for (const v of f.f) { const a = Math.abs(v); if (a > m) m = a; } const q = new Int8Array(f.f.length); for (let i = 0; i < q.length; i++) q[i] = Math.round(f.f[i] / m * 127); if (m > peak) peak = m; last = { w: f.w, h: f.h, q, m }; if (seen++ % stride === 0) { frames.push(last); if (frames.length > 320 || frames.length * q.length > 6e7) { frames = frames.filter((_, i) => i % 2 === 0); stride *= 2; } } };
+
+/* ---------- the drawing board ---------- */
+let K = 60, reps = 1;
+const board = () => { const host = views.stage; if (!host) return; const W = Math.max(280, (host.parentElement ? host.parentElement.clientWidth - 30 : 0) || 500); reps = d.per ? U.clamp(2 * Math.round((0.55 * d.w / d.h - 1) / 2) + 1, 1, 7) : 1; K = Math.min(W / d.w, Math.max(260, Math.min(560, innerHeight * 0.58)) / (d.h * reps)); };
+const draw = () => {
+  const host = views.stage; if (!host) return; board(); const w = d.w * K, h = d.h * K, X = x => (x + d.w / 2) * K, Y = y => (y + d.h / 2) * K, pic = !!(last || (res && res.map)), on = (k, i) => sel && sel.k === k && (k === 'src' || k === 'probe' || sel.i === i), HI = '#ff8c00';
+  const shape = (s, i) => (s.hidden ? '' : `<path data-k="shape" data-i="${i}" d="${outline(s, K)}" transform="translate(${X(s.x)} ${Y(s.y)}) rotate(${s.rot || 0})" fill-rule="evenodd" fill="${pic ? 'rgba(0,0,0,0.05)' : colour(s.m)}" stroke="${on('shape', i) ? HI : '#1f2937'}" stroke-width="${on('shape', i) ? 2 : 1}"/>`);
+  const line = (k, i, x1, y1, x2, y2, c, dash) => `<line data-k="${k}" data-i="${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="transparent" stroke-width="12"/><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${on(k, i) ? HI : c}" stroke-width="2.2" ${dash ? 'stroke-dasharray="6 4"' : ''} pointer-events="none"/>`;
+  let s = ''; const cell = d.shapes.map(shape).join('');
+  for (let r = 0; r < reps; r++) s += `<svg x="0" y="${r * h}" width="${w}" height="${h}" ${r === (reps - 1) / 2 ? '' : 'opacity="0.6" pointer-events="none"'}>${cell}</svg>`;
+  const c0 = (reps - 1) / 2 * h; s += `<g transform="translate(0 ${c0})">`; if (reps > 1) s += `<rect x="0.5" y="0" width="${w - 1}" height="${h}" fill="none" stroke="#666" stroke-dasharray="3 3" pointer-events="none"/>`;
+  d.mons.forEach((m, i) => { const c = COL[i % COL.length]; if (m.kind === 'box') s += `<rect data-k="mon" data-i="${i}" x="${X(m.x - m.w / 2)}" y="${Y(m.y - m.h / 2)}" width="${m.w * K}" height="${m.h * K}" fill="none" pointer-events="stroke" stroke="${on('mon', i) ? HI : c}" stroke-width="2" stroke-dasharray="6 4"/>`; else { const v = m.kind !== 'h', L = m.l / 2; s += v ? line('mon', i, X(m.x), Y(m.y - L), X(m.x), Y(m.y + L), c, 1) : line('mon', i, X(m.x - L), Y(m.y), X(m.x + L), Y(m.y), c, 1); } });
+  const q = d.src, sx = X(q.x), sy = Y(q.y || 0);
+  if (q.type === 'dipole') s += `<circle data-k="src" cx="${sx}" cy="${sy}" r="6" fill="${on('src') ? HI : RCOL}" stroke="#fff"/>`;
+  else { const L = q.type === 'plane' ? d.h / 2 : q.type === 'mode' ? (q.h || 2) / 2 : q.w, a = q.type === 'beam' ? (q.angle || 0) * Math.PI / 180 : 0, my = q.type === 'plane' ? h / 2 : sy, ex = sx + 26 * Math.cos(a), ey = my + 26 * Math.sin(a); s += line('src', 0, sx, my - L * K, sx, my + L * K, RCOL) + `<path d="M${sx} ${my}L${ex} ${ey}" stroke="${on('src') ? HI : RCOL}" stroke-width="2.2" pointer-events="none"/><path d="M0 0L-9 -5L-9 5Z" transform="translate(${ex + 5 * Math.cos(a)} ${ey + 5 * Math.sin(a)}) rotate(${a * 180 / Math.PI})" fill="${on('src') ? HI : RCOL}" pointer-events="none"/>`; }
+  if (d.probe) s += `<g data-k="probe"><circle data-k="probe" cx="${X(d.probe.x)}" cy="${Y(d.probe.y)}" r="7" fill="rgba(255,255,255,0.5)" stroke="${on('probe') ? HI : '#111'}" stroke-width="1.8"/><path data-k="probe" d="M${X(d.probe.x) - 4} ${Y(d.probe.y)}h8M${X(d.probe.x)} ${Y(d.probe.y) - 4}v8" stroke="#111"/></g>`;
+  s += '</g>'; host.style.height = h * reps + 'px'; host.style.width = w + 'px';
+  views.svg.setAttribute('viewBox', `0 0 ${w} ${h * reps}`); views.svg.setAttribute('width', w); views.svg.setAttribute('height', h * reps); views.svg.innerHTML = s; views.svg.style.cursor = tool ? 'crosshair' : 'default';
+  views.canvas.style.width = w + 'px'; views.canvas.style.height = h * reps + 'px'; if (!play) show();
+};
+let shown = 0;
+const show = ph => {
+  const cv = views.canvas; if (!cv) return; const w = Math.max(1, Math.round(d.w * K)), h = Math.max(1, Math.round(d.h * K)), r = Math.min(2, window.devicePixelRatio || 1); if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * reps * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * reps * r); }
+  const c = cv.getContext('2d'), p = picture(ph); c.imageSmoothingEnabled = true; if (p) for (let i = 0; i < reps; i++) c.drawImage(p, 0, Math.round(i * h * r), cv.width, Math.round(h * r)); else { c.fillStyle = d.bg.mat === 'air' ? '#ffffff' : colour(d.bg); c.fillRect(0, 0, cv.width, cv.height); } shown++;
+};
+const scale = () => { const L = d.w / 4, p = Math.pow(10, Math.floor(Math.log10(L))); return [5, 2, 1].map(k => k * p).find(v => v <= L) || p; };
+/* field with outlines and scale bar at a given width in pixels */
+FS.image = (W, ph, o = {}) => {
+  const k = W / d.w, n = o.reps || 1, cv = document.createElement('canvas'); cv.width = Math.round(W); cv.height = Math.max(1, Math.round(d.h * k * n)); const c = cv.getContext('2d', { willReadFrequently: true }), p = picture(ph); c.fillStyle = colour(d.bg); c.fillRect(0, 0, cv.width, cv.height); const dark = view === 'int' && p;
+  for (let i = 0; i < n; i++) { if (p) c.drawImage(p, 0, i * d.h * k, W, d.h * k); c.save(); c.beginPath(); c.rect(0, i * d.h * k, W, d.h * k); c.clip(); d.shapes.forEach(s => { if (s.hidden) return; c.save(); c.translate((s.x + d.w / 2) * k, (s.y + d.h / 2 + i * d.h) * k); c.rotate((s.rot || 0) * Math.PI / 180); const q = new Path2D(outline(s, k)); if (!p) { c.fillStyle = colour(s.m); c.fill(q, 'evenodd'); } c.strokeStyle = dark ? 'rgba(255,255,255,0.75)' : 'rgba(20,28,40,0.75)'; c.lineWidth = Math.max(1, W / 700); c.stroke(q); c.restore(); }); c.restore(); }
+  if (o.bar !== false) { const L = scale(), f = Math.max(11, W / 32), x = W - L * k - f * 0.8, y = cv.height - f * 0.8; c.fillStyle = dark ? '#fff' : '#111'; c.fillRect(x, y, L * k, Math.max(2, f / 5)); c.font = `${f}px Arial, Helvetica, sans-serif`; c.textAlign = 'center'; c.fillText(L >= 1 ? L + ' µm' : Math.round(L * 1000) + ' nm', x + L * k / 2, y - f * 0.35); } return cv;
+};
+const pointer = svg => {
+  const at = e => { const b = svg.getBoundingClientRect(), y = (e.clientY - b.top) * (d.h * reps * K / b.height) - (reps - 1) / 2 * d.h * K; return [(e.clientX - b.left) * (d.w * K / b.width) / K - d.w / 2, y / K - d.h / 2]; }; let drag = null; const g = v => U.round(Math.round(v / 0.01) * 0.01, 3);
+  svg.addEventListener('pointerdown', e => {
+    if (e.button) return; const p = at(e), t = e.target.getAttribute && e.target.getAttribute('data-k'); if (tool) { e.preventDefault(); svg.setPointerCapture(e.pointerId); drag = { new: tool, p }; step(); const m = U.deepClone(FS.lastMat || SI); d.shapes.push(tool === 'rect' ? rect(p[0], p[1], 0.02, 0.02, m) : tool === 'circle' ? disc(p[0], p[1], 0.02, m) : { type: 'ring', x: p[0], y: p[1], r: 0.1, w: 0.3, m }); sel = { k: 'shape', i: d.shapes.length - 1 }; dirty(); draw(); return; }
+    if (!t) { if (sel) { sel = null; buildLeft(); draw(); } return; } e.preventDefault(); sel = { k: t, i: +(e.target.getAttribute('data-i') || 0) }; svg.setPointerCapture(e.pointerId); const q = item(); drag = { p, x: q.x, y: q.y || 0, moved: false }; buildLeft(); draw(); });
+  svg.addEventListener('pointermove', e => {
+    const p = at(e); if (!drag) { hover(p); return; } const q = item(); if (!q) return;
+    if (drag.new) { const [x0, y0] = drag.p; if (drag.new === 'rect') { q.x = g((x0 + p[0]) / 2); q.y = g((y0 + p[1]) / 2); q.w = Math.max(0.02, g(Math.abs(p[0] - x0))); q.h = Math.max(0.02, g(Math.abs(p[1] - y0))); } else { q.x = g(x0); q.y = g(y0); q.r = Math.max(0.02, g(Math.hypot(p[0] - x0, p[1] - y0))); if (q.type === 'ring') q.w = Math.min(q.w, q.r); } draw(); return; }
+    const nx = g(drag.x + p[0] - drag.p[0]), ny = g(drag.y + p[1] - drag.p[1]); if (!drag.moved) { if (Math.hypot(p[0] - drag.p[0], p[1] - drag.p[1]) * K < 3) return; drag.moved = true; step(); dirty(); } q.x = nx; q.y = ny; draw(); });
+  const end = () => { if (!drag) return; const c = drag; drag = null; if (c.new) { const q = item(); tool = ''; if ((q.type === 'rect' ? Math.max(q.w, q.h) : q.r) * K < 5) { d.shapes.pop(); undo.pop(); sel = null; } } if (c.new || c.moved) { save(); buildLeft(); draw(); results(); } };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end); svg.addEventListener('pointerleave', () => hover(null));
+};
+const hover = p => { if (!views.hover) return; if (!p || Math.abs(p[0]) > d.w / 2 || Math.abs(p[1]) > d.h / 2) { views.hover.textContent = '\u00a0'; return; } let m = d.bg; for (let i = d.shapes.length - 1; i >= 0; i--) if (!d.shapes[i].hidden && FD().inside(d.shapes[i], p[0], p[1])) { m = d.shapes[i].m; break; } views.hover.textContent = `x ${p[0].toFixed(2)}, y ${p[1].toFixed(2)} µm · ${matName(m)}`; };
+
+/* ---------- running ---------- */
+FS.run = () => {
+  dirty(); peak = 0; stride = 1; seen = 0; view = 'movie'; logI = d.shapes.some(s => !s.hidden && TF().nk(s.m, d.lam * 1000).k > 1); draw(); const g = FD().grid(d); if (g.cells > 4e6) { err = `This grid has ${(g.cells / 1e6).toFixed(1)} million cells, more than a browser handles well. Make the cell smaller or the grid coarser.`; results(); return; }
+  let pend = false; ctl = FD().start(U.deepClone(d), {
+    onFrame: (f, info) => { live = info; keep(f); if (!pend) { pend = true; requestAnimationFrame(() => { pend = false; if (!root) return; if (view === 'movie' && !play) show(); status(); }); } },
+    onDone: r => { res = r; err = ''; if (r.map) view = 'wave'; draw(); results(); if (r.map && !matchMedia('(prefers-reduced-motion: reduce)').matches) { playNow(); buttons(); } }, onError: t => { ctl = null; err = t; results(); } }); if (ctl) draw(); results(); U.track('fields-run');
+};
+const playNow = () => { stopPlay(); if (!root) return; const wave = view === 'wave' && res && res.map; if (view === 'int' || (!wave && !frames.length)) return; play = { t0: performance.now(), i: 0 }; let prev = -1; const tick = () => { if (!root || !play) return; const t = (performance.now() - play.t0) / 1000, q = wave ? t * 2 * Math.PI * 0.8 : Math.floor(t * 24) % frames.length, id = Math.floor(t * 24); if (id !== prev) { prev = id; show(wave ? q : q); if (!wave && views.scrub) views.scrub.value = q; } play.raf = requestAnimationFrame(tick); }; play.raf = requestAnimationFrame(tick); };
+const status = () => {
+  const h = views.status; if (!h) return; if (err) { h.innerHTML = `<span style="color:var(--warn,#b26a00)">${U.esc(err)}</span>`; return; }
+  if (FS.running() && live) { const j = ctl.job, p = live.n / j.steps; h.textContent = `${ctl.paused ? 'Paused' : 'Calculating'}: ${(live.t * FD().FS).toFixed(0)} fs, step ${live.n}` + (d.cw || d.time > 0 ? ` of ${j.steps} (${Math.round(p * 100)} %)` : live.t > j.src.end ? `, ${(live.left * 100).toPrecision(2)} % of the light energy left` : ''); return; }
+  if (FS.running()) { h.textContent = 'Setting up…'; return; } const g = FD().grid(d); h.textContent = res ? `Done: ${(res.info.t * FD().FS).toFixed(0)} fs in ${res.info.n} steps of ${(res.dx * 1000).toPrecision(3)} nm cells.` : `Grid: ${g.nx} × ${g.ny} cells of ${(g.dx * 1000).toPrecision(3)} nm. Press Run.`;
+};
+const buttons = () => {
+  const h = views.buttons; if (!h) return; h.innerHTML = ''; const b = (t, f, cls, title, dis) => el('button', { class: 'btn small ' + (cls || ''), type: 'button', text: t, onclick: f, title, disabled: !!dis }), run = FS.running();
+  if (run) h.append(b(ctl.paused ? 'Continue' : 'Pause', () => { ctl.paused ? ctl.go() : ctl.pause(); buttons(); status(); }), b('Stop', () => { if (ctl.paused) ctl.go(); ctl.stop(); }, '', 'Stop here and show the results so far')); else h.append(b('▶ Run', FS.run, 'primary fs-run', 'Solve Maxwell’s equations for this drawing'));
+  const seg = el('div', { class: 'seg' }); [['movie', 'Movie'], ['wave', 'Wave at λ'], ['int', '|E|²']].forEach(([v, t]) => seg.append(el('button', { type: 'button', text: t, class: view === v ? 'active' : '', disabled: v !== 'movie' && !(res && res.map), title: v === 'movie' ? 'The field as the light moves through' : v === 'wave' ? 'The steady wave at the centre wavelength' : 'Time-averaged |E|² at the centre wavelength', onclick: () => { stopPlay(); view = v; draw(); buttons(); if (v === 'wave') playNow(); buttons(); } }))); h.append(seg);
+  if (view === 'int' && res) { const c = el('input', { type: 'checkbox', checked: logI, onchange: () => { logI = c.checked; show(); } }); h.append(el('label', { class: 'st-f row' }, c, el('span', { text: 'log scale' }))); }
+  if (!run && view !== 'int' && (view === 'wave' || frames.length)) { h.append(b(play ? 'Stop playing' : 'Play', () => { if (play) stopPlay(); else playNow(); buttons(); })); if (view === 'movie') { views.scrub = el('input', { type: 'range', min: 0, max: frames.length - 1, value: frames.length - 1, class: 'fs-scrub', 'aria-label': 'Time in the movie', oninput: () => { stopPlay(); show(+views.scrub.value); } }); h.append(views.scrub); } else views.scrub = null; h.append(b('GIF', () => gif(), 'ghost', 'Download this movie as an animated GIF')); }
+};
+
+/* ---------- results ---------- */
+const chartSpec = () => { const x = res.x.map(v => v * 1000), ser = []; res.series.forEach((s, i) => ser.push({ name: s.name, x, y: s.y, color: COL[i % COL.length] })); if (res.R) ser.push({ name: 'Reflected', x, y: res.R, color: RCOL }); return ser; };
+const results = () => {
+  buttons(); status(); const h = views.res; if (!h) return; h.innerHTML = ''; if (!res) { h.append(el('div', { class: 'hint', text: FS.running() ? 'The spectra appear when the light has left.' : 'Run the calculation to see where the light goes.' })); return; }
+  res.warn.forEach(t => h.append(el('div', { class: 'hint st-warn', text: t }))); const ser = chartSpec(), pc = v => UI().f1(v * 100, Math.abs(v) < 0.1 ? 2 : 1) + ' %', mid = res.x.reduce((b, v, i) => (Math.abs(v - d.lam) < Math.abs(res.x[b] - d.lam) ? i : b), 0);
+  if (ser.length) {
+    if (!d.cw) { const w = Math.max(300, h.clientWidth || 420), ys = ser.flatMap(s => s.y), top = Math.max(0.05, Math.min(1.05, Math.max(...ys) * 1.08) || 1, Math.max(...ys) > 1.05 ? Math.max(...ys) * 1.05 : 0), low = Math.min(0, ...ys); h.append(el('div', { class: 'fs-spec', html: UI().chart({ id: 'fs-spec', w, h: 240, xr: [Math.min(...ser[0].x), Math.max(...ser[0].x)], yr: [low < -0.01 ? low * 1.08 : 0, top], xlabel: 'Wavelength (nm)', ylabel: 'Fraction of the light', series: ser }).svg })); }
+    const t = el('table', { class: 'st-tab' }, el('tr', {}, el('th', { text: `At ${(res.x[mid] * 1000).toFixed(1)} nm` }), el('th', { text: 'fraction' }), el('th', { text: 'dB' }))); ser.forEach(s => { const v = s.y[mid]; t.append(el('tr', {}, el('td', { html: `<span style="color:${s.color}">■</span> ${U.esc(s.name)}` }), el('td', { text: pc(v) }), el('td', { text: v > 1e-9 ? (10 * Math.log10(v)).toFixed(2) : '–' }))); }); h.append(t);
+  } else h.append(el('div', { class: 'hint', text: 'Add a flux monitor to measure transmission.' }));
+  if (res.neff && d.src.type === 'mode') h.append(el('div', { class: 'hint', text: `Index of the launched mode at ${UI().f1(d.lam * 1000, 1)} nm: n_eff = ${res.neff.toFixed(4)}.` }));
+  if (d.src.type === 'dipole' && ser.length) h.append(el('div', { class: 'hint', text: 'Fractions of the power that the dipole itself gives off at each wavelength.' }));
+  if (!d.cw && (d.probe || d.src.type === 'dipole')) {
+    h.append(el('h4', { text: 'Resonances at the probe' })); if (!res.res.length) h.append(el('div', { class: 'hint', text: 'No ringing found after the pulse. Move the probe or run for longer.' }));
+    else { const t = el('table', { class: 'st-tab fs-res' }, el('tr', {}, ...['Wavelength', 'Q', 'Lifetime', 'Strength'].map(x => el('th', { text: x })))); res.res.forEach(r => t.append(el('tr', {}, el('td', { text: (r.lam * 1000).toFixed(2) + ' nm' }), el('td', { text: isFinite(r.Q) && r.Q < 1e7 ? r.Q.toPrecision(3).replace(/e\+?(\d+)/, '·10^$1') : 'very high' }), el('td', { text: isFinite(r.Q) && r.Q < 1e7 ? UI().f1(r.Q / r.w * FD().FS, 0) + ' fs' : '–' }), el('td', { text: r.amp.toFixed(3) })))); h.append(t, el('div', { class: 'hint', text: 'From the field that rings on after the pulse. Q = ω × photon lifetime.' })); }
+  }
+};
+
+/* ---------- controls ---------- */
+const fld = (t, i, title) => el('label', { class: 'st-f', title }, el('span', { text: t }), i);
+const num = (get, set, o = {}) => { const i = el('input', { type: 'number', value: U.round(get(), 5), step: o.step || 0.01, min: o.min, max: o.max, oninput: () => { const v = parseFloat(i.value); if (isFinite(v)) change(() => set(U.clamp(v, o.min != null ? o.min : -1e6, o.max != null ? o.max : 1e6)), o.key, o.what); } }); return i; };
+const pick = (opts, get, set, what) => { const s = el('select', { onchange: () => change(() => set(s.value), null, what || 'list') }, opts.map(q => el('option', { value: q[0], text: q[1], disabled: !!q[2] }))); s.value = get(); return s; };
+const matRow = (o, key, pec) => { const g = o[key], opts = TF().options(); if (pec) opts.push(['pec', 'Perfect metal (no loss)']); const r = [pick(opts, () => g.mat, v => { const q = v === 'custom' ? { mat: v, n: U.round(TF().nk(g, d.lam * 1000).n, 4), k: 0 } : { mat: v }; o[key] = q; if (pec) FS.lastMat = q; })]; if (g.mat === 'custom') r.push(el('span', { text: 'n' }), num(() => g.n, v => { g.n = v; }, { min: 0.1, max: 10, step: 0.01, key: key + 'n' }), el('span', { text: 'k' }), num(() => g.k || 0, v => { g.k = v; }, { min: 0, max: 20, step: 0.001, key: key + 'k' })); return el('div', { class: 'st-row2' }, ...r); };
+const FIELDS = { rect: [['w', 'width'], ['h', 'height'], ['rot', 'turn °']], circle: [['r', 'radius']], ring: [['r', 'radius'], ['w', 'width']], arc: [['r', 'radius'], ['w', 'width'], ['a0', 'from °'], ['a1', 'to °']], sbend: [['w', 'length'], ['h', 'width'], ['dy', 'offset']], poly: [['rot', 'turn °']], lattice: [['a', 'period'], ['r', 'radius'], ['nx', 'columns'], ['ny', 'rows']] };
+const nf = (o, k, lab, x = {}) => [el('label', { class: 'fs-nf' }, el('span', { class: 'hint', style: { margin: 0 }, text: lab }), num(() => o[k] || 0, v => { o[k] = /^n[xy]$/.test(k) ? Math.round(v) : v; }, Object.assign({ key: k, step: /°/.test(lab) ? 1 : /^n[xy]$/.test(k) ? 1 : 0.01, min: /^(w|h|r|a|l)$/.test(k) ? 0.001 : /^n[xy]$/.test(k) ? 1 : undefined, max: /^n[xy]$/.test(k) ? 60 : undefined }, x)))];
+function card(k, i, q, title, body) {
+  const c = el('div', { class: 'st-shape' + (sel && sel.k === k && (k !== 'shape' && k !== 'mon' || sel.i === i) ? ' sel' : ''), 'data-card': k + i }, el('div', { class: 'st-row2' }, title, el('span', { class: 'st-grow' }), k === 'shape' ? el('button', { class: 'icon-btn', type: 'button', text: '⧉', title: 'Duplicate', onclick: () => change(() => { const n = U.deepClone(q); n.x += 0.2; n.y += 0.2; d.shapes.splice(i + 1, 0, n); sel = { k: 'shape', i: i + 1 }; }, null, 'list') }) : null, k === 'src' ? null : D.iconBtn('trash', 'Remove', () => { sel = { k, i }; removeSel(); })), ...body);
+  c.addEventListener('pointerdown', () => { if (!(sel && sel.k === k && sel.i === i)) { sel = { k, i }; views.left.querySelectorAll('.st-shape').forEach(x => x.classList.toggle('sel', x === c)); draw(); } }); return c;
+}
+function buildLeft() {
+  const h = views.left; if (!h) return; h.innerHTML = ''; const nm = (get, set, o) => num(() => get() * 1000, v => set(v / 1000), Object.assign({ step: 1 }, o));
+  h.append(el('div', { class: 'st-grid' }, fld('Width (µm)', num(() => d.w, v => { d.w = v; }, { min: 0.05, max: 100, step: 0.1, key: 'w' })), fld(d.per ? 'Period (µm)' : 'Height (µm)', num(() => d.h, v => { d.h = v; }, { min: 0.02, max: 100, step: d.per ? 0.01 : 0.1, key: 'h' })),
+    fld('Top and bottom', pick([['0', 'Open'], ['1', 'Periodic']], () => (d.per ? '1' : '0'), v => { d.per = v === '1'; }), 'Periodic: the drawing repeats for ever up and down, as in a grating'), fld('Polarisation', pick([['Ez', 'E out of the drawing (TE, s)'], ['Hz', 'E in the drawing (TM, p)']], () => d.pol, v => { d.pol = v; }), 'Metal particles need E in the drawing to show plasmons'),
+    fld('Wavelength (nm)', nm(() => d.lam, v => { d.lam = v; }, { min: 50, max: 50000, key: 'lam' })), d.cw ? null : fld('Bandwidth (nm)', nm(() => d.band, v => { d.band = v; }, { min: 1, max: 40000, key: 'band' }), 'Spectra cover this range around the wavelength; the pulse is short enough to contain it'), fld('Light', pick([['0', 'Pulse (spectra)'], ['1', 'Continuous wave']], () => (d.cw ? '1' : '0'), v => { d.cw = v === '1'; })),
+    d.dx > 0 ? fld('Cell (nm)', nm(() => d.dx, v => { d.dx = v; }, { min: 0.2, max: 1000, step: 0.5, key: 'dx' })) : fld('Grid', pick([['10', 'Coarse'], ['14', 'Normal'], ['20', 'Fine'], ['30', 'Very fine']].concat(['10', '14', '20', '30'].includes(String(d.res)) ? [] : [[String(d.res), d.res + ' cells per λ']]), () => String(d.res), v => { d.res = +v; }), 'Cells per shortest wavelength in the densest material: 10, 14, 20 or 30. Halving the cell takes about eight times as long.'),
+    fld('Time (fs, 0 = auto)', num(() => d.time, v => { d.time = v; }, { min: 0, max: 1e6, step: 100, key: 'time' }), 'Auto stops a pulse when the light has left. Sharp resonances need longer.')), el('div', { class: 'st-cap', text: 'Background' }), matRow(d, 'bg'));
+  const q = d.src, T = pick([['mode', 'Waveguide mode'], ['beam', 'Gaussian beam'], ['plane', 'Plane wave'], ['dipole', 'Point dipole']], () => q.type, v => { q.type = v; if (v === 'beam' && !(q.w > 0)) q.w = d.h / 4; if (v === 'mode' && !(q.h > 0)) q.h = Math.min(2, d.h); if (v === 'plane') d.per = true; });
+  h.append(el('h4', { text: 'Light source' }), card('src', 0, q, T, [el('div', { class: 'st-row2' }, ...nf(q, 'x', 'x'), ...(q.type === 'plane' ? [] : nf(q, 'y', 'y')), ...(q.type === 'mode' ? nf(q, 'h', 'window').concat(nf(q, 'order', 'order', { step: 1, min: 0, max: 20 })) : q.type === 'beam' ? nf(q, 'w', 'waist').concat(nf(q, 'angle', 'tilt °', { min: -70, max: 70 })) : [])), q.type === 'dipole' ? null : el('div', { class: 'hint', style: { margin: '2px 0 0' }, text: 'Sends light to the right. What comes back past it counts as reflected.' })]));
+  const add = (label, o) => ({ label, action: () => change(() => { d.shapes.push(o()); sel = { k: 'shape', i: d.shapes.length - 1 }; }, null, 'list') }), m = () => U.deepClone(FS.lastMat || SI), u = Math.min(d.w, d.h) / 4;
+  h.append(el('h4', { text: 'Shapes (the last one is on top)' }), el('div', { class: 'st-row2 fs-tools' }, ...[['rect', '▭ Draw rectangle'], ['circle', '○ Draw disc'], ['ring', '◎ Draw ring']].map(([t, l]) => el('button', { class: 'btn small' + (tool === t ? ' primary' : ''), type: 'button', text: l, title: 'Then drag on the drawing', onclick: () => { tool = tool === t ? '' : t; buildLeft(); draw(); } })),
+    el('button', { class: 'btn small', type: 'button', text: 'More ▾', onclick: ev => { const r = ev.currentTarget.getBoundingClientRect(); D.menu([add('Bend', () => ({ type: 'arc', x: 0, y: 0, r: u * 1.5, w: 0.4, a0: -90, a1: 0, m: m() })), add('S-bend', () => ({ type: 'sbend', x: 0, y: 0, w: u * 2, h: 0.4, dy: u, m: m() })), add('Lattice of discs', () => ({ type: 'lattice', x: 0, y: 0, a: 0.6, r: 0.12, nx: 7, ny: 7, lat: 'sq', skip: '', m: m() })), add('Lens', () => ({ type: 'poly', x: 0, y: 0, pts: lensPts(u, u * 0.45), m: m() })), add('Triangle (prism)', () => ({ type: 'poly', x: 0, y: 0, pts: [[-u, u * 0.7], [u, u * 0.7], [0, -u]].map(p => p.map(v => U.round(v, 3))), m: m() })), add('Taper', () => ({ type: 'poly', x: 0, y: 0, pts: [[-u, -u / 2], [u, -0.2], [u, 0.2], [-u, u / 2]].map(p => p.map(v => U.round(v, 3))), m: m() }))], r.left, r.bottom + 4, ev.currentTarget); } })));
+  d.shapes.forEach((s, i) => { const x = []; if (s.type === 'poly') { const t = el('input', { type: 'text', value: s.pts.map(p => p.join(',')).join('; '), 'aria-label': 'Corners', title: 'Corners x,y; x,y; … in µm from the centre', onchange: () => { const p = t.value.split(';').map(v => v.split(',').map(Number)).filter(v => v.length === 2 && v.every(isFinite)); if (p.length > 2) change(() => { s.pts = p; }, null, 'list'); else { t.value = s.pts.map(v => v.join(',')).join('; '); RNBX.toast('A polygon needs at least three corners.', 'error'); } } }); x.push(t); }
+    if (s.type === 'lattice') { const t = el('input', { type: 'text', value: s.skip || '', placeholder: 'leave out, e.g. 4,4; 1-3,2; *,5', 'aria-label': 'Discs left out', title: 'Discs to leave out: column,row; ranges with -, all with *', onchange: () => change(() => { s.skip = t.value; }, null, 'list') }); x.push(el('div', { class: 'st-row2' }, pick([['sq', 'Square'], ['hex', 'Triangular']], () => s.lat, v => { s.lat = v; }), t)); }
+    h.append(card('shape', i, s, el('b', { text: FD().SHAPES[s.type] }), [matRow(s, 'm', true), el('div', { class: 'st-row2' }, ...nf(s, 'x', 'x'), ...nf(s, 'y', 'y'), ...FIELDS[s.type].flatMap(([k, l]) => nf(s, k, l))), ...x])); });
+  h.append(el('h4', { text: 'Monitors' }), el('div', { class: 'st-row2 fs-tools' }, ...[['v', '| Upright line'], ['h', '— Flat line'], ['box', '▢ Box']].map(([k, l]) => el('button', { class: 'btn small', type: 'button', text: l, onclick: () => change(() => { d.mons.push(k === 'box' ? { kind: k, name: 'Absorbed', x: 0, y: 0, w: u, h: u, flip: true } : { kind: k, name: 'Monitor ' + (d.mons.length + 1), x: k === 'v' ? U.round(d.w * 0.4, 2) : 0, y: 0, l: U.round(k === 'v' ? d.h * 0.8 : d.w * 0.5, 2) }); sel = { k: 'mon', i: d.mons.length - 1 }; }, null, 'list') })),
+    d.probe ? null : el('button', { class: 'btn small', type: 'button', text: '⊕ Probe', title: 'Records the field at a point to find resonances', onclick: () => change(() => { d.probe = { x: 0, y: 0 }; sel = { k: 'probe', i: 0 }; }, null, 'list') })));
+  d.mons.forEach((s, i) => { const t = el('input', { type: 'text', value: s.name, 'aria-label': 'Name', oninput: () => { step('mname'); s.name = t.value; save(); if (res && res.series[i]) { res.series[i].name = t.value; results(); } } }), f = el('input', { type: 'checkbox', checked: !!s.flip, onchange: () => change(() => { s.flip = f.checked; }, null, 'list') }); h.append(card('mon', i, s, el('span', { class: 'fs-mname' }, el('span', { style: { color: COL[i % COL.length] }, text: '■' }), t), [el('div', { class: 'st-row2' }, ...nf(s, 'x', 'x'), ...nf(s, 'y', 'y'), ...(s.kind === 'box' ? nf(s, 'w', 'width').concat(nf(s, 'h', 'height')) : nf(s, 'l', 'length'))), el('label', { class: 'st-f row' }, f, el('span', { text: s.kind === 'box' ? 'Count what stays inside (absorbed)' : s.kind === 'h' ? 'Count light going up' : 'Count light going left' }))])); });
+  if (d.probe) h.append(card('probe', 0, d.probe, el('b', { text: 'Probe' }), [el('div', { class: 'st-row2' }, ...nf(d.probe, 'x', 'x'), ...nf(d.probe, 'y', 'y'))]));
+}
+
+FS.render = host => {
+  root = host; if (!root) return; root.innerHTML = ''; const presetBtn = el('button', { class: 'btn small', type: 'button', text: 'Start from ▾', onclick: ev => { const r = ev.currentTarget.getBoundingClientRect(); D.menu([{ title: 'Structures' }].concat(PRESETS.map(p => ({ label: p.name, action: () => FS.setDesign(p.make(), true) }))), r.left, r.bottom + 4, ev.currentTarget); } });
+  const name = el('input', { type: 'text', class: 'st-name', value: d.name || '', title: 'Name of the design', oninput: () => { step('name'); d.name = name.value; save(); } });
+  root.append(el('div', { class: 'st-head' }, el('div', { class: 'st-title' }, el('b', { text: 'Layer Studio' }), el('span', { class: 'st-sub', text: target ? 'editing a picture in the figure' : 'light in photonic structures (Maxwell, 2D)' })), ST().tabs(), name, presetBtn, D.iconBtn('undo', 'Undo (Ctrl+Z)', FS.undo), D.iconBtn('redo', 'Redo (Ctrl+Y)', FS.redo),
+    el('button', { class: 'btn small ghost', type: 'button', text: 'Open…', title: 'Open a saved structure', onclick: openFile }), el('button', { class: 'btn small ghost', type: 'button', text: 'Save', title: 'Save this structure as a file', onclick: () => U.download(new Blob([JSON.stringify({ rnbxFields: 1, design: d }, null, 1)], { type: 'application/json' }), U.slug(d.name || 'fields') + '.rnbxfields.json') }),
+    el('button', { class: 'btn small ghost', type: 'button', text: 'CSV', title: 'Spectra and resonances as CSV', onclick: csv }), el('span', { class: 'st-grow' }), el('button', { class: 'btn primary', type: 'button', text: target ? 'Update the figure' : 'Insert into figure', onclick: insertDialog }), D.iconBtn('close', 'Close (Esc): the design is kept for next time', ST().close)));
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('class', 'fs-svg'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'Drawing board: structure, source and monitors');
+  views = { left: el('div', { class: 'fs-left' }), stage: el('div', { class: 'fs-stage' }), canvas: el('canvas', { class: 'fs-canvas' }), svg, buttons: el('div', { class: 'st-row2 fs-buttons' }), status: el('div', { class: 'readout fs-status', role: 'status' }), hover: el('div', { class: 'hint', text: '\u00a0' }), res: el('div', {}) }; views.stage.append(views.canvas, svg); pointer(svg);
+  root.append(el('div', { class: 'st-body fs-body' }, el('section', { class: 'st-col st-left' }, el('h4', { text: 'Cell and light' }), views.left), el('section', { class: 'st-col st-mid' }, views.buttons, views.stage, views.hover, views.status, el('div', { class: 'hint', html: 'Drag shapes, source and monitors; arrow keys move the selected one by 10 nm, Shift by 100 nm, Delete removes it. Open edges absorb the light. Two dimensions: everything continues for ever out of the drawing, so a real chip has its own losses out of the plane, and a slab index (effective index) is the usual stand-in for its height.' })),
+    el('section', { class: 'st-col st-right' }, el('h4', { text: 'Where the light goes' }), views.res)));
+  buildLeft(); draw(); results(); if (!auto) { auto = true; window.addEventListener('resize', () => { if (root) draw(); }); }
+};
+const openFile = () => { const i = el('input', { type: 'file', accept: '.json,application/json', onchange: async () => { const f = i.files[0]; if (!f) return; try { const q = JSON.parse(await f.text()).design; if (!q || !Array.isArray(q.shapes) || !q.src) throw 0; FS.setDesign(Object.assign(base({}), q)); } catch (e) { RNBX.toast('This file does not hold a Fields design.', 'error'); } } }); i.click(); };
+
+/* ---------- out ---------- */
+FS.csvText = () => {
+  const rows = ['# ' + (d.name || 'Fields') + ' (RNBeamX, Layer Studio, Fields): FDTD, ' + (d.pol === 'Hz' ? 'E in the plane' : 'E out of the plane') + ', cell ' + (res.dx * 1000).toPrecision(4) + ' nm'], ser = chartSpec(); if (ser.length) rows.push(['Wavelength (nm)'].concat(ser.map(s => '"' + s.name.replace(/"/g, '""') + '"')).join(','), ...res.x.map((x, i) => [(x * 1000).toFixed(3), ...ser.map(s => s.y[i].toPrecision(6))].join(',')));
+  if (res.res.length) rows.push('# Resonances', 'Wavelength (nm),Q,Relative strength', ...res.res.map(r => [(r.lam * 1000).toFixed(4), isFinite(r.Q) ? r.Q.toPrecision(5) : '', r.amp.toPrecision(3)].join(','))); return rows.join('\n') + '\n';
+};
+const csv = () => { if (!res) { RNBX.toast('Run the calculation first.'); return; } U.download(new Blob([FS.csvText()], { type: 'text/csv' }), U.slug(d.name || 'fields') + '_fdtd.csv'); };
+FS.gifBlob = (W = 420) => { const wave = view === 'wave', n = wave ? 20 : Math.min(120, frames.length), out = []; W = Math.min(W, Math.round(420 * d.w / d.h)) & ~1; let H = 0; for (let i = 0; i < n; i++) { const cv = FS.image(W, wave ? 2 * Math.PI * i / n : i * (frames.length - 1) / Math.max(1, n - 1)); H = cv.height; out.push(cv.getContext('2d').getImageData(0, 0, W, H).data); } return RNBX.gif.encode(out, W, H, 5); };
+const gif = () => { stopPlay(); RNBX.toast('Writing the GIF…'); setTimeout(() => { U.download(FS.gifBlob(), U.slug(d.name || 'fields') + '.gif'); buttons(); }, 30); };
+FS.insert = (o = {}) => {
+  const doc = S.doc, made = []; RNBX.history.checkpoint();
+  UI().quiet(() => {
+    if (o.pic) { const old = view; if (o.view) view = o.view; const n = d.per ? Math.max(1, Math.min(5, Math.round(0.5 * d.w / d.h))) : 1, cv = FS.image(1200, null, { reps: n }); view = old; const asp = cv.width / cv.height, p = { href: cv.toDataURL('image/png'), aspect: asp, fdtd: U.deepClone(d) };
+      if (target && !o.asNew && doc.objects.includes(target)) { Object.assign(target.props, p, { h: target.props.w / asp }); made.push(target); }
+      else { const pl = RNBX.arrange.addDataPanel(), w = Math.min(pl.props.w, pl.props.h * 1.25 * asp), im = RNBX.createObject('image', pl.x, pl.y); Object.assign(im.props, p, { w, h: w / asp }); doc.objects.splice(doc.objects.indexOf(pl), 1, im); made.push(im); } }
+    if (o.spec && res && !d.cw && chartSpec().length) made.push(RNBX.arrange.addDataPanel({ series: chartSpec(), xlabel: 'Wavelength (nm)', ylabel: 'Fraction of the light' }));
+  });
+  if (made.length) RNBX.select([made[0].id]); RNBX.changed(); if (RNBX.inspector) RNBX.inspector.build(); U.track('fields-insert'); return made;
+};
+function insertDialog() {
+  const has = res && !d.cw && chartSpec().length, o = { pic: true, spec: !!has && !target, view }, box = (k, t, hint, dis) => { const i = el('input', { type: 'checkbox', checked: o[k], disabled: dis, onchange: () => { o[k] = i.checked; } }); return el('label', { class: 'field row' }, i, el('span', { text: t }), hint ? el('span', { class: 'hint', style: { margin: 0 }, text: hint }) : null); };
+  const v = el('select', { onchange: () => { o.view = v.value; } }, [['movie', last ? 'the last field of the movie' : 'the structure'], ['wave', 'the wave at the centre wavelength'], ['int', '|E|² at the centre wavelength']].map(q => el('option', { value: q[0], text: q[1], disabled: q[0] !== 'movie' && !(res && res.map) }))); if (last && res && view === 'movie') o.view = 'wave'; v.value = o.view;
+  const go = n => { m.close(); FS.insert(Object.assign({}, o, { asNew: n })); ST().close(); RNBX.toast('Inserted into the figure', '', { label: 'Undo', fn: () => RNBX.history.undo() }); };
+  const m = D.modal({ title: target ? 'Update the figure' : 'Insert into the figure', sub: d.name || '', body: el('div', {}, box('pic', 'Picture with outlines and scale bar'), el('label', { class: 'field' }, el('span', { text: 'It shows' }), v), box('spec', 'Spectrum as a data panel', has ? '' : '(run a pulse with monitors first)', !has), el('div', { class: 'hint', text: 'The picture keeps the structure: select it and press “Open in Layer Studio” to change it.' })),
+    foot: [target ? el('button', { class: 'btn', type: 'button', text: 'Insert as new', onclick: () => go(true) }) : null, el('button', { class: 'btn primary', type: 'button', text: target ? 'Update' : 'Insert', onclick: () => go(false) })].filter(Boolean) });
+}
+})();
+
+</script>
+<script>
 /* js/ui/fitpanel.js */
 /* ═══════════════════════════════════════════════════════════
    RNBeamX — ui/fitpanel.js
@@ -27196,7 +27761,8 @@ E('compressor', { group: N0,
   see: ['cavity', 'prism'] });
 E('ringchip', { group: N0,
   one: 'A microring resonator: a tiny loop of waveguide on a chip that only lets certain wavelengths couple in.',
-  how: ['Light in a straight waveguide couples into a nearby ring. When a whole number of wavelengths fits the ring’s circumference, the light builds up in the ring and leaves through the <b>drop</b> port; the <b>through</b> port shows a dip. Rings are filters, sensors, modulators and sources on photonic chips.'],
+  how: ['Light in a straight waveguide couples into a nearby ring. When a whole number of wavelengths fits the ring’s circumference, the light builds up in the ring and leaves through the <b>drop</b> port; the <b>through</b> port shows a dip. Rings are filters, sensors, modulators and sources on photonic chips.',
+    'To see the light build up in a ring, open <b>Layer Studio ▸ Fields</b> and start from <b>Ring resonator</b>: it solves Maxwell’s equations in 2D and gives the through and drop spectra and the Q.'],
   math: [[`${v('m')}${v('λ')} = ${v('n')}<sub>eff</sub> 2π${v('R')}`, 'resonance condition'],
     [`FSR<sub>λ</sub> = ${fr(v('λ') + '²', v('n') + '<sub>g</sub> 2π' + v('R'))}`, 'spacing of resonances'],
     [`${v('Q')} = ${fr(v('λ'), 'Δ' + v('λ'))}`, 'quality factor (10⁴ – 10⁷ on chips)']],
@@ -29500,7 +30066,7 @@ CP.commands = () => {
   });
   out.push({ group: 'File', label: 'Versions… (history of this figure)', key: '', keywords: 'history snapshot restore backup', run: () => RNBX.versions.dialog() });
   [['schematic', 'Schematic'], ['shaded', 'Shaded'], ['3d', '3D']].forEach(([m, n]) => out.push({ group: 'View', label: 'Figure style: ' + n, run: () => RNBX.menus.setMode(m) }));
-  [['layers', 'Layers (thin films, ellipsometry, guided modes)'], ['pattern', 'Pattern (gratings, metasurfaces)'], ['particles', 'Particles (Mie, NPoM, colour)'], ['part', 'Part Builder']].forEach(([m, n]) => out.push({ group: 'Studio', label: 'Open Layer Studio ▸ ' + n, keywords: 'studio', run: () => RNBX.studio.open(null, m) }));
+  [['layers', 'Layers (thin films, ellipsometry, guided modes)'], ['pattern', 'Pattern (gratings, metasurfaces)'], ['particles', 'Particles (Mie, NPoM, colour)'], ['fields', 'Fields (Maxwell solver: waveguides, rings, photonic crystals)'], ['part', 'Part Builder']].forEach(([m, n]) => out.push({ group: 'Studio', label: 'Open Layer Studio ▸ ' + n, keywords: 'studio', run: () => RNBX.studio.open(null, m) }));
   RNBX.templates.list.forEach(t => out.push({ group: 'Template', label: t.name, keywords: t.desc + ' template', run: () => {
     if (S.doc.objects.length && !confirm('Replace the current figure with this template? (Ctrl+Z brings it back.)')) return;
     RNBX.history.checkpoint(); RNBX.setDocument(RNBX.normalizeDocument(t.build()), true); RNBX.toast(t.name + ' loaded.');

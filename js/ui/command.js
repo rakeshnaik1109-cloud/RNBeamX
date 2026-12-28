@@ -20,7 +20,7 @@ CP.commands = () => {
   });
   out.push({ group: 'File', label: 'Versions… (history of this figure)', key: '', keywords: 'history snapshot restore backup', run: () => RNBX.versions.dialog() });
   [['schematic', 'Schematic'], ['shaded', 'Shaded'], ['3d', '3D']].forEach(([m, n]) => out.push({ group: 'View', label: 'Figure style: ' + n, run: () => RNBX.menus.setMode(m) }));
-  [['layers', 'Layers (thin films, ellipsometry, guided modes)'], ['pattern', 'Pattern (gratings, metasurfaces)'], ['particles', 'Particles (Mie, NPoM, colour)'], ['part', 'Part Builder']].forEach(([m, n]) => out.push({ group: 'Studio', label: 'Open Layer Studio ▸ ' + n, keywords: 'studio', run: () => RNBX.studio.open(null, m) }));
+  [['layers', 'Layers (thin films, ellipsometry, guided modes)'], ['pattern', 'Pattern (gratings, metasurfaces)'], ['particles', 'Particles (Mie, NPoM, colour)'], ['fields', 'Fields (Maxwell solver: waveguides, rings, photonic crystals)'], ['part', 'Part Builder']].forEach(([m, n]) => out.push({ group: 'Studio', label: 'Open Layer Studio ▸ ' + n, keywords: 'studio', run: () => RNBX.studio.open(null, m) }));
   RNBX.templates.list.forEach(t => out.push({ group: 'Template', label: t.name, keywords: t.desc + ' template', run: () => {
     if (S.doc.objects.length && !confirm('Replace the current figure with this template? (Ctrl+Z brings it back.)')) return;
     RNBX.history.checkpoint(); RNBX.setDocument(RNBX.normalizeDocument(t.build()), true); RNBX.toast(t.name + ' loaded.');

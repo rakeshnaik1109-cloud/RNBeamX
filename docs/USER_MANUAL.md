@@ -663,6 +663,58 @@ The solver was checked against classical Mie theory (identical to 10⁻⁸ for o
 particle), the Rayleigh limit, the optical theorem, energy conservation for
 lossless particles, and two far-apart particles (twice one particle).
 
+### Fields: light in photonic structures (Maxwell solver)
+
+The **Fields** tab solves Maxwell's equations in two dimensions, step by step in
+time (FDTD), for a structure that you draw. Pick one under **Start from ▾** (it
+runs at once) or draw your own and press **Run**.
+
+- **Structures to start from.** Silicon waveguide, bend, directional coupler,
+  ring resonator, Y-splitter, resonant grating, photonic-crystal bend and cavity,
+  gold nanodisc pair, microlens, double slit, total internal reflection.
+- **Draw.** *Draw rectangle / disc / ring*, then drag on the board; *More ▾* has
+  bends, S-bends, lattices, lenses, prisms and tapers. Drag to move, arrow keys
+  nudge by 10 nm (Shift: 100 nm), Delete removes, or type the numbers (µm). Where
+  shapes overlap, the one lower in the list wins. A lattice can leave out discs:
+  `4,4` is one, `1-3,2` a range, `*,5` a whole row (column first).
+- **Materials.** The measured n, k tables of Layer Studio, a custom n and k, or a
+  perfect metal. Metals get a Drude–Lorentz model fitted over the band. Other
+  materials keep the n and k of the centre wavelength over the whole band.
+- **Light.** A waveguide mode (order 0 is the fundamental), a Gaussian beam with a
+  tilt, a plane wave (for periodic structures), or a point dipole. A *pulse* gives
+  a whole spectrum in one run; a *continuous wave* gives the steady picture.
+- **Polarisation.** *E out of the drawing* (TE for the slab, s for a grating) or *E
+  in the drawing* (TM, p). Plasmons need E in the drawing.
+- **Edges.** Open edges absorb the light. *Periodic* repeats the drawing up and
+  down, for gratings; light arrives straight on.
+- **Monitors.** Lines measure the power that crosses them to the right (or down),
+  boxes the power absorbed inside. All are fractions of the launched power.
+  *Reflected* is what comes back at the source; for a waveguide mode, inside the
+  source window only.
+- **Probe.** Records the field at one point. From its ringing after the pulse come
+  the resonance wavelengths, Q factors and photon lifetimes.
+- **Views.** *Movie* (with a time slider), *Wave at λ* (the steady wave, looping)
+  and *|E|²* (linear or logarithmic). **GIF** saves the movie or the looping wave.
+- **Insert into figure** adds the picture with outlines and a scale bar, and the
+  spectrum as a data panel. Select the picture and press **Open in Layer Studio**
+  to change the structure. **CSV** writes spectra and resonances; **Save / Open…**
+  keep `.rnbxfields.json` files.
+
+**Accuracy.** *Grid* sets the cells per shortest wavelength. The normal grid places
+resonances and mode indices within about 1 %; a finer one is better, and halving
+the cell takes about eight times as long. Curved metal edges are stepped: with 5 nm
+cells the absorption of a 100 nm gold wire is about 10 % off, with 2.5 nm cells
+a few per cent. Very sharp resonances need a longer *Time*; the app says when light was
+still inside at the end.
+
+**Two dimensions** means that everything continues for ever out of the drawing: a
+disc is a wire, a ring a tube. A chip waveguide is usually treated by giving the
+drawing the effective index of the layer; loss out of the plane is not included.
+
+The solver was checked against the transfer-matrix method (films and 40 nm gold and
+silver: within 0.005), the exact slab modes, the Fourier modal method for a grating,
+the cylinder series for a gold wire, and known ring and photonic-crystal resonances.
+
 ## 5b5. Part Builder: design your own component
 
 **Studio ▸ Part** draws a component of your own and makes it work with the light

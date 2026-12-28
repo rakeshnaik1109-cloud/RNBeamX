@@ -531,8 +531,10 @@ function objectPanel(obj) {
   root.push(el('div', { class: 'insp-title' },
     el('div', { class: 'thumb', html: D.thumb(obj.type, obj.props, mode) }),
     el('div', {}, el('b', { text: obj.kindName || def.name }), el('small', { text: def.category + (obj.locked ? ' · locked' : '') }))));
-  if (obj.type === 'built' && RNBX.studio) root.push(el('div', { class: 'row', style: { margin: '6px 0 10px' } },
+  if (obj.type === 'built' && RNBX.studio) root.push(el('div', { style: { margin: '10px 14px 6px' } },
     el('button', { class: 'btn small primary', type: 'button', text: 'Open in the Part Builder', title: 'Change its shapes, faces, light sources and 3D body', onclick: () => RNBX.studio.open(obj) })));
+  if (obj.type === 'image' && obj.props.fdtd && RNBX.studio) root.push(el('div', { style: { margin: '10px 14px 6px' } },
+    el('button', { class: 'btn small primary', type: 'button', text: 'Open in Layer Studio', title: 'Change the structure and calculate its field again', onclick: () => RNBX.studio.open(obj) })));
   const ro = readout(obj);
   const params = def.params.filter(p => !p.show || p.show(obj.props));
   const set = objSetter([obj]);
