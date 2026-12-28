@@ -147,6 +147,8 @@ R.build = (srcDoc, opt = {}) => {
   const I = !!opt.interactive;
   S.time = time; S.live = I;   // panels that follow the animation (sensorgram)
   const objs = doc.objects.filter(o => !o.hidden && lib.get(o.type));
+  // live coincidence counters: what they read in this setup
+  if (RNBX.quantum) objs.filter(o => o.type === 'coinc').forEach(o => { (S.counts = S.counts || {})[o.id] = RNBX.quantum.readout(doc, o); });
 
   let scene = '', over = '', labels = '', insets = '', sensors = '';
   if (mode === '3d' && RNBX.render3d) {

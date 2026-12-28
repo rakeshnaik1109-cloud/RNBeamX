@@ -947,6 +947,8 @@ into real ones.
 - **Optimiser**: adjusts the setup until it reaches a goal; see *Optimiser* below.
 - **Wave optics**: the light pattern at a detector with diffraction and interference;
   see *Wave optics* below.
+- **Quantum optics**: coincidences of photon pairs, scans and a Bell test; see
+  *Quantum optics* below.
 - **Tolerance analysis**: pick a detector, a placement error σ (mm) and an angle
   error σ (mrad). Every optical part is moved and turned at random (Gaussian,
   seeded so the same run repeats) for the number of trials you set. The result is
@@ -1063,6 +1065,40 @@ last element to the detector. Set a **field of view** to zoom in, and a finer
   added without fringes, and a note says so.
 
 Two templates start you off: *Double-slit diffraction* and *Vortex beam from an SLM*.
+
+### Quantum optics
+
+Place a **Photon-pair crystal (SPDC)** (*Modulators & nonlinear*) in a laser
+beam. Each pump photon can become a pair, signal and idler, with
+1/λp = 1/λs + 1/λi. Choose the polarisation state (a Bell state or an
+unentangled one), its purity, the pair rate, the bandwidth and the angle between
+the two photons. Both photons then travel through mirrors, splitters, wave
+plates, polarisers, filters and fibres like any other beam, and their amplitudes
+are combined at the detectors.
+
+- **Coincidence counter (live)** (*Instruments*) shows in the figure what two
+  detectors count together. Connect them with cables or choose them in its
+  properties. It follows every edit and animation.
+- **Lab ▸ Quantum optics** lists single counts, coincidences, accidentals and,
+  with a third detector, the heralded g²(0). **Scan** plots the coincidences
+  against a delay, an angle, a piezo or a splitting ratio. **Run the Bell test**
+  needs a polariser (or a half-wave plate before a polarising splitter) in each
+  arm and gives S, its error, and the error rate and key fraction of a BBM92 link.
+- Templates: *Hong–Ou–Mandel interference*, *Bell test with entangled photons*,
+  *Heralded single photons*.
+
+**Conventions.** H lies in the table plane, V stands out of it, each in the
+photon's own frame looking along the beam. A mirror turns the sign of V, so one
+extra mirror in one arm swaps Φ⁺ with Φ⁻ and Ψ⁺ with Ψ⁻. For the same reason
+the state that leaves a splitter by different ports is called Ψ⁺ here.
+
+**What is included:** path lengths, the bandwidth and the difference in colour of
+the photons, the pump's coherence length, polarisation, losses, beams that do not
+overlap, detector efficiency, dark counts, and accidental coincidences
+S₁·S₂·window. **What is not:** pulsed pumps, dispersion in glass and fibre,
+detector timing jitter and saturation, effects of two pairs beyond accidentals,
+and emitters of single photons such as quantum dots. The pair rate is a number
+you enter; it is not derived from the crystal.
 
 ### Pulses and dispersion
 

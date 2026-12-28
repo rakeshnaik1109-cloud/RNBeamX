@@ -487,10 +487,52 @@ T.list.push({
   },
 });
 
+/* ---------- quantum optics: photon pairs ---------- */
+const polar = (x, y, a, r) => [U.round(x + r * Math.cos(U.rad(a)), 4), U.round(y + r * Math.sin(U.rad(a)), 4)];
+T.list.push({
+  id: 'hom', name: 'Hong–Ou–Mandel interference', desc: 'A pair crystal, two arms and a beam splitter: with equal paths both photons leave together and the live counter drops to almost nothing',
+  build() {
+    const d = base('nature-2', 160, 92, 'Hong-Ou-Mandel interference', { beamWidth: 0.7 }), y = 42, t = 25, k = Math.tan(U.rad(t)), mx = 62, bx = 88, h = (mx - 36) * k;
+    const bs = mk('bsplate', bx, y, 90, { d: 10 }, 'BS', [-2, 7]), a = polar(bx, y, -t, 30), b = polar(bx, y, t, 30), fa = polar(bx, y, -t, 19), fb = polar(bx, y, t, 19);
+    const pd1 = mk('pd', a[0], a[1], -t, { s: 4 }, 'D1', [0, -6]), pd2 = mk('pd', b[0], b[1], t, { s: 4 }, 'D2', [0, 6.5]), cc = mk('coinc', 138, y, 0, {}, 'Coincidence\ncounter', [9.5, -10]);
+    d.objects.push(mk('laser', 14, y, 0, { lambda: 405, power: 10, beamWidth: 0.7, L: 18 }, '405 nm', [0, 7]), mk('spdc', 36, y, 0, { state: 'HH', half: t, purity: 1 }, 'Pair crystal', [0, -7]),
+      mk('beamdump', 58, y, 0, { s: 3.4 }), mk('mirror', mx, U.round(y - h, 4), -90, {}, 'M1', [0, -5]), mk('mirror', mx, U.round(y + h, 4), 90, {}, 'M2', [0, 6]), bs,
+      mk('filter', fa[0], fa[1], -t, { center: 810, width: 10, d: 7 }), mk('filter', fb[0], fb[1], t, { center: 810, width: 10, d: 7 }, '810 nm', [0, 8]), pd1, pd2, cc,
+      link('wire', pd1, cc, { route: 'hv' }), link('wire', pd2, cc, { route: 'hv' }));
+    return d;
+  },
+});
+T.list.push({
+  id: 'bell', name: 'Bell test with entangled photons', desc: 'Polarisation-entangled pairs, a polariser in each arm and a live coincidence counter; Lab ▸ Quantum optics measures S above 2',
+  build() {
+    const d = base('nature-2', 150, 96, 'Bell test with entangled photons', { beamWidth: 0.7 }), x = 44, y = 48, t = 20, at = (s, r) => polar(x, y, s * t, r);
+    const pd1 = mk('pd', ...at(-1, 62), -t, { s: 4 }, 'Alice', [0, -6]), pd2 = mk('pd', ...at(1, 62), t, { s: 4 }, 'Bob', [0, 6.5]), cc = mk('coinc', 128, y, 0, {}, 'Coincidence\ncounter', [9.5, -10]);
+    d.objects.push(mk('laser', 16, y, 0, { lambda: 405, power: 5, beamWidth: 0.7, L: 20 }, '405 nm', [0, 7]), mk('spdc', x, y, 0, { state: 'phi+', half: t }, 'Pair crystal', [0, -7]), mk('beamdump', 80, y, 0, { s: 3.4 }));
+    [[-1, 'a'], [1, 'b']].forEach(([s, n]) => d.objects.push(mk('polarizer', ...at(s, 34), s * t, { angle: n === 'a' ? 0 : 22.5, d: 7 }, `${n} = {angle}°`, [0, s * 8]), mk('filter', ...at(s, 47), s * t, { center: 810, width: 10, d: 7 }, n === 'a' ? '810 nm' : '', [0, s * 8])));
+    d.objects.push(pd1, pd2, cc, link('wire', pd1, cc, { route: 'hv' }), link('wire', pd2, cc, { route: 'hv' }));
+    return d;
+  },
+});
+T.list.push({
+  id: 'heralded', name: 'Heralded single photons', desc: 'One photon of each pair announces the other, which is split between two detectors: they never click together, so g²(0) is close to 0',
+  build() {
+    const d = base('nature-2', 150, 92, 'Heralded single photons', { beamWidth: 0.7 }), x = 44, y = 54, t = 20, at = (s, r) => polar(x, y, s * t, r), b = at(-1, 48);
+    const hd = mk('pd', ...at(1, 56), t, { s: 4 }, 'Herald', [0, 6.5]), p1 = mk('pd', b[0] + 22, b[1], 0, { s: 4 }, 'D1', [0, 6]), p2 = mk('pd', b[0], b[1] - 18, -90, { s: 4 }, 'D2', [6, 0]), m = at(-1, 48);
+    d.objects.push(mk('laser', 16, y, 0, { lambda: 405, power: 5, beamWidth: 0.7, L: 20 }, '405 nm', [0, 7]), mk('spdc', x, y, 0, { state: 'HV', half: t, purity: 1 }, 'Pair crystal', [0, -8]), mk('beamdump', 80, y, 0, { s: 3.4 }));
+    const turn = polar(x, y, -t, 34);
+    d.objects.push(mk('mirror', ...turn, ang([Math.cos(U.rad(-t)), Math.sin(U.rad(-t))], R), { d: 7 }, 'M', [0, -6]), mk('bscube', turn[0] + 22, turn[1], 0, {}, 'BS', [6, 5]));
+    p1.x = turn[0] + 40; p1.y = turn[1]; p2.x = turn[0] + 22; p2.y = turn[1] - 16;
+    const cc = mk('coinc', 126, hd.y, 0, {}, 'Coincidence counter', [0, 8]);
+    d.objects.push(hd, p1, p2, cc, link('wire', hd, cc, { route: 'hv' }), link('wire', p1, cc, { route: 'hv' }));
+    return d;
+  },
+});
+
 /* groups for the template picker */
 T.GROUPS = [
   ['Interferometers & polarisation', ['michelson', 'mzi', 'fringes', 'polarization']],
   ['Wave optics & beam shaping', ['doubleslit', 'vortex']],
+  ['Quantum optics', ['hom', 'bell', 'heralded']],
   ['Microscopy & imaging', ['epifluor', 'confocal', 'lightsheet', 'raman', 'tower', 'fourf', 'aberration']],
   ['Spectroscopy & sensing', ['spectro', 'uvvis', 'darkfield', 'ftir', 'spr', 'ramanprobe', 'biosensor']],
   ['Lasers & ultrafast', ['pumpprobe', 'gaussian', 'expander', 'ga-shg']],

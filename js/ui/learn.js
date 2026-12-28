@@ -56,7 +56,7 @@ let uid = 0;
 const ownIds = svg => { const k = 'l' + (++uid) + '-'; const ids = [...svg.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
   let out = svg.replace(/<title>[^<]*<\/title>/, '');   // no "RNBeamX figure" tooltip on the page
   ids.forEach(id => { const e = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); out = out.replace(new RegExp(`(id="|url\\(#|href="#)${e}([")])`, 'g'), `$1${k}${id}$2`); }); return out; };
-const fmtP = P => P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : P > 0 ? U.fmt(P * 1e6, 3) + ' nW' : '0';
+const fmtP = P => P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : P > 0 ? (P >= 1e-6 || !P ? U.fmt(P * 1e6, 3) + ' nW' : P >= 1e-9 ? U.fmt(P * 1e9, 3) + ' pW' : U.fmt(P * 1e12, 3) + ' fW') : '0';
 
 /* mount the Learn viewer (search + list + article) into a host element.
    opt.editor: URL of the editor, used by "Open this demo" / "Add this part"

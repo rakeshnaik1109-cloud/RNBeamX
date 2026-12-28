@@ -349,7 +349,7 @@ function readout(obj) {
   if (!tr) return null;
   const def = lib.get(obj.type);
   const h = tr.hits[obj.id];
-  const fmtP = P => P >= 1000 ? U.fmt(P / 1000, 3) + ' W' : P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : U.fmt(P * 1e6, 3) + ' nW';
+  const fmtP = P => P >= 1000 ? U.fmt(P / 1000, 3) + ' W' : P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : (P >= 1e-6 || !P ? U.fmt(P * 1e6, 3) + ' nW' : P >= 1e-9 ? U.fmt(P * 1e9, 3) + ' pW' : U.fmt(P * 1e12, 3) + ' fW');
   if (def.source) {
     const segs = tr.segments.filter(s => s.src === obj.id);
     const ls = [...new Set(segs.map(s => s.lambda))];

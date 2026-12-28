@@ -23,6 +23,8 @@ an error if any fails. Screenshots and exported files land in `tests/output/`
 | `app/labtools` | Beam path report against Gaussian optics, seeded tolerance runs and mirror lever arms, parts list, laser-safety defaults, every Lab tools tab |
 | `app/optimise` | Optimiser against closed forms: Gaussian waist behind a lens, Malus attenuator and extinction, mode-matched coupling lens and tilt tolerance, a two-mirror walk, λ/4 between fringes, ray-bundle focus against a scan; every template; the dialog |
 | `physics/waveoptics` | Field propagation against closed forms: Gaussian beams, slit, double slit, Airy disc, Strehl ratios, Fresnel numbers, Poisson spot, knife edge, 4f relay, phase gratings (Bessel functions), axicon, zone plate, two-beam fringes, second harmonic |
+| `physics/quantum` | Photon pairs against closed forms: Hong–Ou–Mandel dip (splitting ratio, delay, different colours against numerical integration), photon number, Bell correlations, Franson fringes with short and long windows, singles and accidentals |
+| `app/quantum` | The same through drawn setups: mirrors, splitters, wave plates, fibres; S = 2√2 × purity for all Bell states, heralded g²(0), live counter, Lab tab |
 | `app/waveoptics` | The traced path as wave-optics steps: fringe spacing, clipping by irises and lens rims, real lenses, off-centre masks and mirrors, SLM vortex, Michelson, live camera image, the Lab tab, every template and mask |
 | `app/topbar` | The top bar at 17 widths, the More menu, text that fits its button, the welcome screen, the diffraction page of learn.html |
 | `app/smoke` | The app loads; every library part creates, renders in all styles and has a thumbnail; every template builds, traces and renders; a setup can be built by clicking tiles |

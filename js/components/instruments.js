@@ -119,6 +119,7 @@ const DIM = (w, h, d) => [
   { key: 'h', label: 'Height', type: 'number', unit: 'mm', min: 3, max: 300, step: 0.5, def: h },
   { key: 'd', label: 'Depth (3D)', type: 'number', unit: 'mm', min: 2, max: 300, step: 0.5, def: d },
 ];
+const detOptions = () => [['', 'Automatic (connected cable)']].concat((RNBX.state ? RNBX.state.doc.objects : []).filter(o => (RNBX.lib.get(o.type) || {}).category === 'Detectors' && o.type !== 'beamdump').map(o => [o.id, RNBX.quantum.nameOf(o)]));
 const inst = cfg => {
   const dims = DIM(cfg.size[0], cfg.size[1], cfg.size[2]);
   lib.register(Object.assign({
@@ -173,6 +174,21 @@ inst({ type: 'psu', name: 'DC power supply', size: [26, 14, 22], color: '#3a3f47
     return s;
   },
   solid: p => bench3(p, { screens: [[0.06, 0.46, 0.62, 0.88, '#0e1216'], [0.54, 0.94, 0.62, 0.88, '#0e1216']], knobs: [[0.26, 0.44], [0.74, 0.44]], dots: [[0.36, 0.16, 0.6, '#d93a3a'], [0.5, 0.16, 0.6, '#1e2024'], [0.64, 0.16, 0.6, '#2e9b55']] }) });
+inst({ type: 'coinc', name: 'Coincidence counter (live)', size: [30, 9, 24], color: '#d6dade', keywords: 'coincidence counter counting tdc time tagger photon pairs quantum correlation logic and gate',
+  defaults: { d1: '', d2: '', eta: 0.6, dark: 100, window: 1, show: 'rate' },
+  params: [
+    { key: 'd1', label: 'Channel A', type: 'select', options: () => detOptions() }, { key: 'd2', label: 'Channel B', type: 'select', options: () => detOptions() },
+    { key: 'show', label: 'Display', type: 'select', options: [['rate', 'Coincidences per second'], ['p', 'Probability per pair']] },
+    { key: 'eta', label: 'Detector efficiency', type: 'range', min: 0, max: 1, step: 0.01 }, { key: 'dark', label: 'Dark counts per detector', type: 'number', unit: '/s', min: 0, max: 1e7, step: 10 },
+    { key: 'window', label: 'Coincidence window', type: 'number', unit: 'ns', min: 0.001, max: 10000, step: 0.1 }],
+  hint: 'Counts the photon pairs of a photon-pair crystal at two detectors, live. Connect the detectors to it with cables, or choose them here.',
+  front(p, S, uid, obj) {
+    const w = p.w, h = p.h, x0 = -w / 2, y0 = -h / 2, live = (S.counts && obj && S.counts[obj.id]) || 'CC';
+    let s = G.panel(S, uid, x0, y0, w, h, p.color, 0.4) + G.digits(S, x0 + w * 0.05, y0 + h * 0.2, w * 0.56, h * 0.52, live, '#7fe0a8');
+    ['A', 'B'].forEach((t, i) => { s += G.bnc(S, x0 + w * (0.74 + i * 0.15), y0 + h * 0.55, h * 0.12) + txt(S, x0 + w * (0.74 + i * 0.15), y0 + h * 0.2, t, h * 0.15, { color: S.shaded ? '#3a3f46' : S.ink }); });
+    return s;
+  },
+  solid: p => bench3(p, { screens: [[0.05, 0.61, 0.25, 0.8, '#0e1216']], dots: [[0.74, 0.45, 0.6], [0.89, 0.45, 0.6]] }) });
 inst({ type: 'lockin', name: 'Lock-in amplifier', size: [40, 10, 28], color: '#d6dade', keywords: 'lock-in amplifier phase sensitive detection reference signal rack electronics',
   defaults: { readout: 'X 1.234 mV   Y −0.05 mV' },
   params: [{ key: 'readout', label: 'Display', type: 'text' }],

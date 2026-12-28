@@ -106,6 +106,7 @@ M.items = {
     { label: 'Beam path report…', action: () => RNBX.labtools.open('path') },
     { label: 'Optimise the setup…', icon: 'wand', action: () => RNBX.labtools.open('opt') },
     { label: 'Wave optics (diffraction, masks, fringes)…', action: () => RNBX.labtools.open('wave') },
+    { label: 'Quantum optics (photon pairs, coincidences, Bell test)…', action: () => RNBX.labtools.open('quant') },
     { label: 'Tolerance analysis (Monte Carlo)…', action: () => RNBX.labtools.open('tol') },
     { label: 'Parts list (bill of materials)…', action: () => RNBX.labtools.open('bom') },
     '-',

@@ -7,6 +7,8 @@
      reach a goal (the search itself is engine/optimise.js).
    - Wave optics: the light pattern at a detector, its cuts, phase and
      the map along the beam (the calculation is engine/waveoptics.js).
+   - Quantum: singles and coincidences of photon pairs, scans, Bell test
+     (the calculation is engine/quantum.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
      of power and beam position at a detector, and which parts
      are the most sensitive.
@@ -28,7 +30,7 @@ const nameOf = o => {
   return lab || o.props.name || o.kindName || d.name || o.type;
 };
 const fmtLen = mm => !Number.isFinite(mm) ? '∞' : mm === 0 ? '0 mm' : Math.abs(mm) >= 1 ? U.fmt(mm, 3) + ' mm' : U.fmt(mm * 1000, 2) + ' µm';
-const fmtP = P => P >= 1000 ? U.fmt(P / 1000, 3) + ' W' : P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : U.fmt(P * 1e6, 3) + ' nW';
+const fmtP = P => P >= 1000 ? U.fmt(P / 1000, 3) + ' W' : P >= 1 ? U.fmt(P, 3) + ' mW' : P >= 1e-3 ? U.fmt(P * 1000, 3) + ' µW' : (P >= 1e-6 || !P ? U.fmt(P * 1e6, 3) + ' nW' : P >= 1e-9 ? U.fmt(P * 1e9, 3) + ' pW' : U.fmt(P * 1e12, 3) + ' fW');
 const fmtHz = f => f >= 1e9 ? U.fmt(f / 1e9, 3) + ' GHz' : f >= 1e6 ? U.fmt(f / 1e6, 3) + ' MHz' : f >= 1e3 ? U.fmt(f / 1e3, 3) + ' kHz' : U.fmt(f, 3) + ' Hz';
 const csvCell = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
 LT.csv = rows => rows.map(r => r.map(csvCell).join(',')).join('\n') + '\n';
@@ -174,7 +176,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['wave', 'Wave optics'], ['quant', 'Quantum'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -292,12 +294,12 @@ pane.opt = box => {
   return [go, use];
 };
 /* wave optics: the pattern at a detector, with diffraction, clipping, masks and interference */
-const chart = (x, ys, unit) => {
+const chart = (x, ys, unit, label) => {
   const W = 420, H = 170, l = 8, b = 30, t = 8, w = W - 2 * l, h = H - b - t, x0 = x[0], x1 = x[x.length - 1], mx = Math.max(...ys.flatMap(y => y.v), 1e-30), step = niceStep((x1 - x0) / 5);
   const X = v => l + (v - x0) / (x1 - x0) * w, Y = v => t + h - v / mx * h, path = v => v.map((q, i) => (i ? 'L' : 'M') + X(x[i]).toFixed(1) + ' ' + Y(q).toFixed(1)).join(' ');
   let s = `<svg viewBox="0 0 ${W} ${H}" class="lt-svg" role="img" aria-label="Cuts through the centre of the pattern"><line x1="${l}" x2="${W - l}" y1="${t + h}" y2="${t + h}" stroke="currentColor" stroke-width="0.8"/>`;
   for (let k = Math.ceil(x0 / step); k * step <= x1; k++) s += `<line x1="${X(k * step)}" x2="${X(k * step)}" y1="${t + h}" y2="${t + h + 4}" stroke="currentColor" stroke-width="0.8"/><text x="${X(k * step)}" y="${t + h + 15}" font-size="10" text-anchor="middle" fill="currentColor">${U.fmt(k * step, 4)}</text>`;
-  s += `<text x="${W / 2}" y="${H - 2}" font-size="10" text-anchor="middle" fill="currentColor">Position (${unit})</text>`;
+  s += `<text x="${W / 2}" y="${H - 2}" font-size="10" text-anchor="middle" fill="currentColor">${label || `Position (${unit})`}</text>`;
   ys.slice().reverse().forEach(y => { s += `<path d="${path(y.v)}" fill="none" stroke="${y.c}" stroke-width="1.6"${y.dash ? ' stroke-dasharray="4 3"' : ''}/>`; });
   return s + '</svg>';
 };
@@ -363,6 +365,75 @@ pane.wave = box => {
   box.append(el('div', { class: 'lt-grid' }, field('Detector', sel), field('Picture', view), field('Colours', map), field('Grid', grid), fov.row), out);
   run();
   return [put, live, csv];
+};
+/* quantum optics: photon pairs at two detectors, a scan of one setting, a Bell test */
+pane.quant = box => {
+  const Q = RNBX.quantum, doc = S.doc, xs = Q.crystals(doc);
+  if (!xs.length) { box.append(note('Add a “Photon-pair crystal (SPDC)” (library: Modulators & nonlinear) in a laser beam, and two detectors for the pairs. Or open a template from the Quantum optics group: Hong–Ou–Mandel, Bell test, heralded photons.')); return; }
+  const counter = doc.objects.find(o => o.type === 'coinc' && !o.hidden), def = counter ? counter.props : Q.DEFAULTS;
+  let su = Q.setup(doc, xs[0].id);
+  const sel = (name, os, v) => { const s = el('select', { 'aria-label': name }, os.map(o => el('option', { value: o.id, text: Q.nameOf(o) }))); if (v) s.value = v; return s; }, field = (t, c) => el('div', { class: 'field' }, el('label', {}, t), c);
+  const cry = sel('Pair source', xs, xs[0].id), all = Q.detectors(doc);
+  if (!su.P) { box.append(note('No pump light reaches the pair crystal, or its wavelengths do not fit the pump (the signal wavelength must be longer than the pump).')); return; }
+  if (all.length < 2) { box.append(note('Add two detectors for the photon pairs.')); return; }
+  const start = (counter && Q.counterInputs(doc, counter, su)) || (b => (b ? [b.a, b.b] : [all[0].id, all[1].id]))(Q.bestPair(su));
+  const da = sel('Detector A', all, start[0]), db = sel('Detector B', all, start[1]);
+  const eta = numField('Detector efficiency (0 to 1)', def.eta, { min: 0, max: 1, step: 0.05 }), dark = numField('Dark counts per detector', def.dark, { min: 0 }, '/s'), win = numField('Coincidence window', def.window, { min: 0 }, 'ns');
+  const val = (f, d) => { const v = parseFloat(f.inp.value); return Number.isFinite(v) && v >= 0 ? v : d; }, opt = () => ({ eta: Math.min(1, val(eta, 0.6)), dark: val(dark, 0), window: val(win, 1) });
+  const live = () => document.contains(box), per = x => Q.rateText(x), nm = id => Q.nameOf(RNBX.getObj(id));
+  const top = el('div', { 'aria-live': 'polite' });
+  const now = () => {
+    top.innerHTML = ''; su = Q.setup(S.doc, cry.value);
+    if (!su.P) { top.append(note('No pump light reaches this crystal.')); return; }
+    if (da.value === db.value) { top.append(note('Choose two different detectors.')); return; }
+    const o = opt(), c = Q.counts(su, da.value, db.value, o), I = su.P.info, wd = Q.dipWidth(Q.sigma(I.bw, I.lamS));
+    const rows = [['Pairs collected', per(I.rate) + ` at ${U.fmt(I.pump, 3)} mW of pump`], ['Wavelengths', `${U.fmt(I.lamP, 1)} nm → ${U.fmt(I.lamS, 1)} + ${U.fmt(I.lamI, 1)} nm`], [`Single counts at ${nm(da.value)}`, per(c.S1)], [`Single counts at ${nm(db.value)}`, per(c.S2)],
+      ['Coincidences', per(c.N)], ['… of these accidental', per(c.A)], ['Coincidence probability per pair', c.p.toFixed(4) + ' (perfect detectors)'], ['Two-photon coherence (half-width of a Hong–Ou–Mandel dip, 1/e)', U.fmt(wd * 1000, 1) + ' µm of path']];
+    const hs = [da.value, db.value].map(h => [h, Q.heralded(su, h, o)]).filter(h => h[1]).sort((a, b) => b[1].herald - a[1].herald)[0];
+    if (hs) rows.push([`Heralded g²(0): ${nm(hs[0])} heralds, ${nm(hs[1].a)} and ${nm(hs[1].b)} count`, hs[1].g2.toPrecision(3) + (hs[1].g2 < 0.5 ? ' (below 0.5: single photons)' : '')]);
+    top.append(table(['', 'Value'], rows));
+    if (c.S1 > 5e6 || c.S2 > 5e6) top.append(note('Real single-photon detectors saturate at a few million counts per second. Lower the pump power or the pair rate.'));
+    if (su.P.mixed) top.append(note('A photon passes an ordinary fibre, which scrambles its polarisation. Choose polarisation-maintaining fibre to keep the entanglement.'));
+  };
+  // scan
+  const vars = Q.scanVars(doc), vs = el('select', { 'aria-label': 'Setting to scan' }, vars.map(v => el('option', { value: v.id, text: `${v.part}: ${v.name}` }))), lo = numField('From', 0), hi = numField('To', 0), sOut = el('div', { 'aria-live': 'polite' });
+  const cur = () => vars.find(v => v.id === vs.value), range = () => { const v = cur(); if (!v) return; lo.inp.value = U.fmt(v.lo, 2); hi.inp.value = U.fmt(v.hi, 2); sOut.innerHTML = ''; };
+  let last = null, run = 0;
+  const scan = btn('Scan', async () => {
+    const v = cur(), a = parseFloat(lo.inp.value), b = parseFloat(hi.inp.value); if (!v || !(Math.abs(b - a) > 0) || da.value === db.value) return;
+    const id = ++run; sOut.innerHTML = ''; sOut.append(note('Calculating…')); scan.disabled = true;
+    const r = await Q.scan(S.doc, { crystal: cry.value, d1: da.value, d2: db.value, v, lo: Math.min(a, b), hi: Math.max(a, b), n: 121, opt: opt(), cancelled: () => !live() || id !== run }); scan.disabled = false; if (!r) return;
+    last = { r, v }; sOut.innerHTML = '';
+    sOut.append(el('div', { html: chart(r.x, [{ v: r.N, c: '#d1242f' }], v.unit, U.esc(`${v.name[0].toUpperCase()}${v.name.slice(1)}${v.unit ? ` (${v.unit})` : ''}`)) }), el('div', { class: 'lt-key' }, el('span', { html: `<i style="background:#d1242f"></i>coincidences, up to ${per(Math.max(...r.N))}` })),
+      table(['Highest', 'Lowest', 'Fringe visibility (max − min)/(max + min)', 'Depth 1 − min/max'], [[per(Math.max(...r.N)), per(Math.min(...r.N)), (r.vis * 100).toFixed(1) + ' %', (r.dip * 100).toFixed(1) + ' %']]));
+    csv.disabled = false;
+  }, true);
+  vs.onchange = range;
+  // Bell test
+  const an = Q.analysers(doc), aa = sel('Analyser A', an), ab = sel('Analyser B', an, (an[1] || {}).id), T = numField('Counting time per setting', 1, { min: 0.001 }, 's'), bOut = el('div', { 'aria-live': 'polite' });
+  const bell = btn('Run the Bell test', () => {
+    bOut.innerHTML = ''; const r = Q.chsh(S.doc, { crystal: cry.value, d1: da.value, d2: db.value, A: aa.value, B: ab.value, opt: opt(), time: Math.max(1e-3, val(T, 1)) });
+    if (!r) { bOut.append(note('Choose two different analysers, one in each arm.')); return; }
+    const sg = r.sd < 1e-3 ? r.sd.toExponential(1) : r.sd.toFixed(3), lab = ['E(a, b)', 'E(a, b′)', 'E(a′, b)', 'E(a′, b′)'];
+    bOut.append(el('p', { class: 'lt-big', html: `S = <b>${r.S.toFixed(3)}</b> ± ${sg}: ` + (r.S > 2 ? `above the classical limit of 2${r.sigmas >= 1 ? ` by ${r.sigmas >= 1000 ? 'more than 1000' : Math.floor(r.sigmas)} standard deviations` : ''}` : 'within the classical limit of 2') + ` (quantum limit 2√2 = 2.828)` }),
+      table(['Correlation', ...lab], [['Value', ...r.E.map(e => e.toFixed(3))]]), table(['', 'Value'], [['Angles a, a′, b, b′', r.angles.map(a => a + '°').join(', ')], ['Sign', `S adds the four, with a minus at ${lab[r.minus]}`], ['Correlation visibility, H/V and ±45°', `${(r.vHV * 100).toFixed(1)} % and ${(r.vDA * 100).toFixed(1)} %`],
+        ['Error rate as a key link (BBM92)', `${(r.qber[0] * 100).toFixed(1)} % and ${(r.qber[1] * 100).toFixed(1)} %`], ['Secret bits per matched pair, ideal limit', r.key > 0 ? r.key.toFixed(3) : '0 (too many errors)']]));
+  }, true);
+  const put = btn('Put a live counter in the figure', () => {
+    const a = da.value, b = db.value, o = opt(), oc = RNBX.createObject('coinc', 0, 0), B = S.doc.objects.filter(q => [a, b].includes(q.id)).map(q => lib.worldBox(q)); Object.assign(oc.props, { d1: a, d2: b }, o);
+    oc.x = U.clamp(Math.max(...B.map(q => q[2])) + 4 + oc.props.w / 2, oc.props.w / 2, S.doc.page.width - oc.props.w / 2); oc.y = U.clamp((Math.min(...B.map(q => q[1])) + Math.max(...B.map(q => q[3]))) / 2, oc.props.h / 2, S.doc.page.height - oc.props.h / 2);
+    RNBX.addObject(oc); box.closest('.modal').querySelector('.modal-head .icon-btn').click(); RNBX.toast('Counter added. It follows every change.', '', { label: 'Undo', fn: () => RNBX.history.undo() });
+  });
+  const csv = btn('Download scan (CSV)', () => last && U.download(new Blob([LT.csv([[`${last.v.part}: ${last.v.name} (${last.v.unit})`, 'Singles A (1/s)', 'Singles B (1/s)', 'Coincidences (1/s)', 'Probability per pair']].concat(last.r.x.map((x, i) => [U.round(x, 5), U.round(last.r.S1[i], 2), U.round(last.r.S2[i], 2), U.round(last.r.N[i], 3), U.round(last.r.p[i], 6)])))], { type: 'text/csv' }), 'coincidence_scan.csv'));
+  csv.disabled = true;
+  [cry, da, db].forEach(s => { s.onchange = now; }); [eta, dark, win].forEach(f => { f.inp.onchange = now; });
+  box.append(el('div', { class: 'lt-grid' }, ...(xs.length > 1 ? [field('Pair source', cry)] : []), field('Detector A', da), field('Detector B', db), eta.row, dark.row, win.row), top);
+  { const v = vars.find(q => q.key === 'angle' && q.obj === (an[1] || {}).id); if (v) vs.value = v.id; }        // with an analyser in each arm, its angle is the scan to look at
+  if (vars.length) { box.append(el('h4', { text: 'Scan one setting' }), el('div', { class: 'lt-grid' }, field('Setting', vs), lo.row, hi.row), el('div', { class: 'lt-foot' }, scan), sOut); range(); }
+  box.append(el('h4', { text: 'Bell test (CHSH) and key distribution' }));
+  if (an.length >= 2) box.append(el('div', { class: 'lt-grid' }, field('Analyser A', aa), field('Analyser B', ab), T.row), el('div', { class: 'lt-foot' }, bell), bOut); else box.append(note('Needs a polariser (or a half-wave plate in front of a polarising splitter) in each arm.'));
+  now();
+  return [put, csv];
 };
 pane.tol = box => {
   const doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && (d.category === 'Detectors' || d.fiberSink); });
@@ -458,7 +529,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, wave optics, quantum, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;

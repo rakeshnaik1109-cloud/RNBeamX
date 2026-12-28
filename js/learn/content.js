@@ -452,6 +452,19 @@ E('crystal', { group: N0,
   numbers: ['BBO, LBO, KTP, PPLN; fs pulses through 1 mm BBO: 30–50 % conversion'],
   demo: demo(110, 40, a => { a('laser', 16, 20, 0, { lambda: 1064, pulsed: true }, '1064 nm', [0, 6]); a('crystal', 50, 20, 0, { harmonic: 2, eff: 0.4 }, 'SHG crystal', [0, 7]); a('screen', 98, 20, 0, {}); }),
   see: ['opo', 'c-light'] });
+E('spdc', { group: N0,
+  one: 'A pair crystal now and then splits one pump photon into two photons that belong together: the working light of quantum optics.',
+  how: ['In a nonlinear crystal a pump photon (say 405 nm) can break up into two photons of lower energy, the <b>signal</b> and the <b>idler</b> (say 810 nm each). This is <b>spontaneous parametric down-conversion</b>. It is rare, and it always makes two at once, so a click in one arm announces a photon in the other: a <b>heralded single photon</b>.',
+    'With the right crystals nobody can tell whether the pair came out as HH or as VV. Then the pair is <b>entangled</b>: each photon alone has no polarisation, yet the two always agree. A <b>Bell test</b> measures how strongly they agree at different polariser angles. Any theory in which each photon carries its own instructions gives S ≤ 2; entangled photons reach 2√2.',
+    'When both photons meet on a 50:50 splitter at the same moment and nothing tells them apart, they always leave <b>together</b>. The coincidences between the two outputs vanish: the <b>Hong–Ou–Mandel dip</b>. Change the <i>extra path of the signal photon</i> by some tens of micrometres and they come back.',
+    'RNBeamX carries both photons through the setup as you drew it. Connect two detectors to a <b>coincidence counter</b> to see the count, or open <b>Lab ▸ Quantum optics</b> to scan a setting and run the Bell test.'],
+  math: [[`${fr('1', v('λ') + '<sub>p</sub>')} = ${fr('1', v('λ') + '<sub>s</sub>')} + ${fr('1', v('λ') + '<sub>i</sub>')}`, 'energy is shared between signal and idler'],
+    [`|Φ⁺⟩ = ${fr('1', '√2')} (|HH⟩ + |VV⟩)`, 'an entangled polarisation state'],
+    [`${v('P')} = ½ (1 − e<sup>−2${v('σ')}²${v('τ')}²</sup>)`, 'chance that the photons leave by different ports, for a delay τ and spectral width σ (rms, angular frequency)'],
+    [`${v('S')} = ${v('E')}(${v('a')},${v('b')}) − ${v('E')}(${v('a')},${v('b')}′) + ${v('E')}(${v('a')}′,${v('b')}) + ${v('E')}(${v('a')}′,${v('b')}′)`, 'Bell parameter (CHSH): at most 2 without entanglement, at most 2√2 with it']],
+  numbers: ['3 nm of bandwidth at 810 nm: the dip has recovered to 63 % at 58 µm of path to each side', 'Best angles for the Bell test: 0°, 45° and 22.5°, 67.5°'],
+  demo: () => RNBX.templates.list.find(t => t.id === 'hom').build(),
+  see: ['coinc', 'crystal', 'bsplate', 'c-interf'] });
 E('opo', { group: N0,
   one: 'An optical parametric oscillator converts one laser colour into two new, tunable colours.',
   how: ['In a nonlinear crystal a pump photon can split into two lower-energy photons, the <b>signal</b> and the <b>idler</b>. Energy is conserved, so their frequencies add up to the pump frequency. Placing the crystal in a cavity (OPO) or seeding it (OPA) makes this efficient. Changing the crystal angle or temperature tunes the output across a wide range, often into the mid-infrared.'],
@@ -548,6 +561,16 @@ E('fibersplit', { group: FB,
 
 /* ================= Detectors ================= */
 const D0 = 'Detectors';
+E('coinc', { group: D0,
+  one: 'A coincidence counter counts only when two detectors click at the same time, which picks the photon pairs out of the background.',
+  how: ['Every single-photon detector also clicks by itself (<b>dark counts</b>) and loses some photons (its <b>efficiency</b> is below 100 %). Clicks that fall inside a short <b>coincidence window</b> are kept; the rest is ignored.',
+    'Unrelated clicks still meet in the window sometimes. These <b>accidental</b> coincidences grow with the product of the two count rates, so a brighter source needs a shorter window.',
+    'The display in RNBeamX is live: it shows what the counter would read for the setup as drawn. Connect the two detectors with cables (<i>Connections ▸ Electrical connection</i>) or choose them in the properties.'],
+  math: [[`${v('C')} = ${v('η')}<sub>A</sub>${v('η')}<sub>B</sub> ${v('R')} ${v('P')}`, 'true coincidences: pair rate R, detector efficiencies η, probability P that the pair ends at A and B'],
+    [`${v('A')} = ${v('S')}<sub>A</sub>${v('S')}<sub>B</sub> ${v('τ')}`, 'accidental coincidences for single rates S and window τ']],
+  numbers: ['100 000 counts/s in each detector and a 1 ns window: 10 accidental coincidences per second'],
+  demo: () => RNBX.templates.list.find(t => t.id === 'bell').build(),
+  see: ['spdc', 'pd', 'polarizer'] });
 const det = (id, one, how, math, numbers, extra) => E(id, Object.assign({ group: D0, one, how, math, numbers,
   demo: demo(110, 34, a => { a('laser', 18, 17, 0, { lambda: 633, power: 1 }, 'Laser 1 mW', [0, 6]); a(id, 92, 17, 0, {}, '', [0, 7]); }) }, extra || {}));
 det('pd', 'A photodiode turns light into an electric current, proportional to the power.',

@@ -634,6 +634,26 @@ boxDevice('crystal', 'Nonlinear crystal', 'BBO', 'Modulators & nonlinear', {
   },
   optics: p => [{ kind: 'shg', a: [0, -p.H / 2], b: [0, p.H / 2], eff: p.eff, harmonic: Number(p.harmonic) }],
 });
+boxDevice('spdc', 'Photon-pair crystal (SPDC)', 'SPDC', 'Modulators & nonlinear', {
+  keywords: 'spdc parametric down conversion photon pair entangled entanglement bell quantum optics signal idler heralded single photon bbo ppktp hong ou mandel',
+  defaults: { L: 5, H: 5, state: 'phi+', purity: 0.97, lamS: 0, half: 15, rate: 20000, bw: 3, delay: 0, pumpLc: 1 },
+  params: [
+    { key: 'state', label: 'Polarisation state', type: 'select', options: () => RNBX.quantum.STATES.map(s => [s[0], s[1]]), hint: 'Signal photon first, then idler. Each photon in its own frame: H in the table plane, V out of it.' },
+    { key: 'purity', label: 'Purity (rest is white noise)', type: 'range', min: 0, max: 1, step: 0.01, animatable: true },
+    { key: 'lamS', label: 'Signal wavelength (0 = twice the pump)', type: 'number', unit: 'nm', min: 0, max: 12000, step: 1, hint: 'the idler follows from 1/λp = 1/λs + 1/λi' },
+    { key: 'half', label: 'Half-angle between the photons (as drawn)', type: 'number', unit: '°', min: 0, max: 80, step: 0.5, hint: '0 = both along the pump' },
+    { key: 'rate', label: 'Pairs collected per second and mW of pump', type: 'number', min: 0, max: 1e9, step: 1000 },
+    { key: 'bw', label: 'Bandwidth after the filters (FWHM)', type: 'number', unit: 'nm', min: 0.001, max: 300, step: 0.1 },
+    { key: 'delay', label: 'Extra path of the signal photon', type: 'number', unit: 'µm', min: -1e6, max: 1e6, step: 1, animatable: true },
+    { key: 'pumpLc', label: 'Coherence length of the pump', type: 'number', unit: 'm', min: 0.000001, max: 100000, step: 0.1 }],
+  mat3d: 'crystal',
+  draw(p, S) {
+    let s = H.rect(S, -p.L / 2, -p.H / 2, p.L, p.H, S.fill('crystal')) + H.sheen(S, -p.L / 2, -p.H / 2, p.L, p.H * 0.4);
+    const r = Math.min(p.L, p.H), x0 = -r * 0.22, x1 = r * 0.3, y = r * 0.24, k = `fill="none" ${H.stroke(S, 0.8, '#8e3b66')}`;
+    return s + `<path d="M ${n(-r * 0.42)} 0 H ${n(x0)} M ${n(x0)} 0 L ${n(x1)} ${n(-y)} M ${n(x0)} 0 L ${n(x1)} ${n(y)}" ${k}/><circle cx="${n(x1)}" cy="${n(-y)}" r="${n(r * 0.05)}" fill="#8e3b66"/><circle cx="${n(x1)}" cy="${n(y)}" r="${n(r * 0.05)}" fill="#8e3b66"/>`;
+  },
+  optics: p => [{ kind: 'spdc', a: [0, -p.H / 2], b: [0, p.H / 2], lamS: p.lamS, half: p.half, rate: p.rate, bw: p.bw, delay: p.delay, pumpLc: p.pumpLc, pol: +p.purity === 1 ? ({ HH: [0, 0], VV: [1, 1], HV: [0, 1] })[p.state] : null }],
+});
 boxDevice('opo', 'Optical parametric oscillator', 'OPO', 'Modulators & nonlinear', {
   keywords: 'opo optical parametric oscillator amplifier opa signal idler tunable mid infrared nonlinear',
   defaults: { L: 16, H: 7, signal: 1550, eff: 0.4 },

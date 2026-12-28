@@ -228,7 +228,8 @@ function exitBox(o, d, box) {
 const phaseOf = ray => 2 * Math.PI * ray.opl / (ray.lambda * 1e-6) + (ray.phx || 0);
 
 const RIM = { lens: 'lens rim', iface: 'lens rim', mirror: 'mirror edge', dichroic: 'mirror edge' };        // round parts whose edge can clip the beam
-RNBX.trace = function trace(doc) {
+/* opt.probe (0 or 1): pair crystals send out both photons fully H or V polarised with unit power, for engine/quantum.js */
+RNBX.trace = function trace(doc, opt = {}) {
   const { surfaces, vertical, sources, fibers, scale } = buildScene(doc);
   const W = doc.page.width, H = doc.page.height, M = 4;
   const box = [-M, -M, W + M, H + M];
@@ -236,7 +237,8 @@ RNBX.trace = function trace(doc) {
   const gauss = doc.style.beamModel === 'gaussian';
   const gMag = doc.style.gaussMag || 10;            // drawn width exaggeration
   const ghosts = doc.style.ghosts && doc.style.ghosts !== 'off' ? doc.style.ghosts : null;
-  const segments = [], hits = {}, fiberLight = {}, coupling = {};
+  const segments = [], hits = {}, fiberLight = {}, coupling = {}, pairs = {};
+  let depol = 0;
   sources.forEach(s => { if (s.viaFiber) { const fl = fiberLight[s.viaFiber] = fiberLight[s.viaFiber] || {}; fl[s.lambda] = (fl[s.lambda] || 0) + (s.Pin || s.P); } });
 
   const startQ = (r, lamNm, M2) => O.qWaist(Math.max(1e-4, Math.abs(r.w || 0.35) * scale / gMag), lamNm * 1e-6, M2 || 1);
@@ -247,7 +249,8 @@ RNBX.trace = function trace(doc) {
   // tS: direction of the surface a ray starts on (set through `base`), so its drawn beam is cut along that surface
   // op: what the element did to the beam's shape, for the wave-optics calculation (f: focal length in mm, r / mask: aperture or
   // mask with its offset from the beam, mir: mirror image, z: a path inside it in mm, sq: frequency doubled); restart: a new beam
-  const child = (ray, patch) => Object.assign({}, ray, { depth: ray.depth + 1, tS: null, op: null, restart: false }, patch);
+  // dep: marks light whose polarisation was scrambled on the way (an ordinary fibre)
+  const child = (ray, patch) => { const c = Object.assign({}, ray, { depth: ray.depth + 1, tS: null, op: null, restart: false }, patch); if (ray.E && !c.E) c.dep = (ray.dep || '') + '#' + (++depol); return c; };
   // does the beam cross a polarisation element against the element's own forward direction (its local +x)?
   const backThrough = (s, d, vert) => !vert && s.obj && V.dot(d, U.dirToWorld(s.obj, [1, 0])) < 0;
   const record = (obj, ray) => {
@@ -260,7 +263,7 @@ RNBX.trace = function trace(doc) {
     }
     // where and how each beam lands (for "Show what it records"): position, direction, 1/e² radius in physical mm, phase, polarisation
     if (ray.o && Array.isArray(ray.d) && (h.img = h.img || []).length < 200)
-      h.img.push({ o: ray.o, d: ray.d, P: ray.P, lambda: ray.lambda, src: ray.src, ph: phaseOf(ray), E: ray.E || null, color: ray.color,
+      h.img.push({ o: ray.o, d: ray.d, P: ray.P, lambda: ray.lambda, src: ray.src, ph: phaseOf(ray), E: ray.E || null, color: ray.color, pair: ray.pair || null, opl: ray.opl, dep: ray.dep || '',
         w: ray.q ? O.qRadius(ray.q, ray.lambda * 1e-6, ray.M2 || 1) : Math.abs(ray.w || 0) * scale / gMag });
     // coherent bookkeeping: light from the same source and wavelength interferes
     const key = ray.src + '|' + U.round(ray.lambda, 4);
@@ -495,6 +498,23 @@ RNBX.trace = function trace(doc) {
           const L2 = ray.lambda / (s.harmonic || 2);
           out.push(child(ray, Object.assign({}, base, { P: ray.P * eta, E, lambda: L2, color: null, op: (s.harmonic || 2) === 2 ? { sq: true } : null, restart: (s.harmonic || 2) !== 2, q: qa ? O.qWaist(Math.max(1e-4, (O.qRadius(qa, ray.lambda * 1e-6, ray.M2) || 0.3) / Math.SQRT2), L2 * 1e-6, ray.M2) : null })));
         }
+        break;
+      }
+      case 'spdc': {
+        // photon pairs: the pump passes, and the first pump beam to arrive makes signal and idler (1/λp = 1/λs + 1/λi)
+        out.push(child(ray, Object.assign({}, base)));
+        const lp = ray.lambda, ls = s.lamS > 0 ? s.lamS : 2 * lp, li = 1 / (1 / lp - 1 / ls), probe = opt.probe != null;
+        if (vert || ray.pair || ray.ghost || pairs[s.obj.id] || !(ls > lp) || !(li > 0)) break;
+        const rate = Math.max(0, s.rate || 0) * ray.P, dly = (s.delay || 0) * 1e-3;                      // pairs per second; µm → mm
+        pairs[s.obj.id] = { rate, pump: ray.P, lamP: lp, lamS: ls, lamI: li, bw: s.bw, pumpLc: s.pumpLc };
+        if (!(rate > 0)) break;
+        [['s', ls, -1, dly], ['i', li, 1, 0]].forEach(([who, lam, side, extra], k) => {
+          const P = probe ? 1 : rate * 1.98644586e-16 / lam * 1e3, a = Math.sqrt(P);                       // mW
+          const pol = probe ? opt.probe : s.pol ? s.pol[k] : null, E = pol == null ? null : pol ? [C.c(0), C.c(a)] : [C.c(a), C.c(0)];
+          out.push(child(ray, Object.assign({}, base, { d: V.rot(d, side * (s.half || 0)), P, P0: probe ? 0.01 : P, E, lambda: lam, color: null, pulsed: false, tau: 0, ghost: false, restart: true, src: s.obj.id + ':' + who, pair: { id: s.obj.id, who },
+            opl: base.opl + extra, q: qa ? O.qWaist(Math.max(1e-4, O.qRadius(qa, lp * 1e-6, ray.M2) || 0.3), lam * 1e-6, 1) : null, M2: 1 })));
+          out[out.length - 1].dep = '';
+        });
         break;
       }
       case 'sample': {
@@ -806,7 +826,7 @@ RNBX.trace = function trace(doc) {
     h.interf = best;
     delete h.parts;
   });
-  return { segments, hits, fiberLight, coupling, truncated: segments.length >= MAX_SEGMENTS };
+  return { segments, hits, fiberLight, coupling, pairs, truncated: segments.length >= MAX_SEGMENTS };
 };
 
 RNBX.getObjIn = (doc, id) => doc.objects.find(o => o.id === id);
