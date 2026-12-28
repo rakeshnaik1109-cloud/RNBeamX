@@ -4,19 +4,24 @@ module.exports = async ({ base, getBrowser, H }) => {
   H.suite('app · top bar and welcome screen');
   const browser = await getBrowser(), page = await H.openApp(browser, base);
   const bad = [], more = {};
+  for (const wide of [false, true]) {
+  // the second round has much wider letters, as with another system font
+  if (wide) await page.addStyleTag({ content: '.topbar, .topbar * { letter-spacing: 0.09em !important; }' });
   for (const w of [2000, 1700, 1536, 1440, 1366, 1280, 1180, 1100, 1024, 960, 900, 850, 821, 820, 700, 390, 340]) {
-    await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(60);
+    await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(60); await page.evaluate(() => RNBX.menus.fitBar());
     const r = await page.evaluate(() => {
       const bar = document.querySelector('.topbar'), vis = [...bar.querySelectorAll('button, a')].filter(b => b.offsetParent !== null && getComputedStyle(b).visibility !== 'hidden').map(b => b.getBoundingClientRect()).sort((a, b) => a.left - b.left);
       const btn = document.querySelector('#btnMore'), shown = btn.offsetParent !== null;
       return { over: bar.scrollWidth - bar.clientWidth, page: document.documentElement.scrollWidth - innerWidth, out: vis.filter(b => b.left < 0 || b.right > innerWidth + 0.5).length, lap: vis.some((b, i) => i && b.left < vis[i - 1].right - 1), exp: document.querySelector('#btnExport').offsetParent !== null,
-        hidden: bar.querySelectorAll('.bar-out:not(.sep):not(#versionPill)').length, shown, items: innerWidth > 820 ? RNBX.menus.hiddenItems().length : null };
+        hidden: bar.querySelectorAll('.bar-out:not(.sep):not(#versionPill):not(.brand-name):not(#styleSwitch)').length + (bar.querySelector('#styleSwitch.bar-out') ? 3 : 0), shown, items: innerWidth > 820 ? RNBX.menus.hiddenItems().length : null };
     });
-    more[w] = r; if (r.over > 0 || r.page > 0 || r.out || r.lap || !r.exp || (r.items != null && (r.items !== r.hidden || r.shown !== r.hidden > 0))) bad.push([w, r]);
+    if (!wide) more[w] = r; if (r.over > 0 || r.page > 0 || r.out || r.lap || !r.exp || (r.items != null && (r.items !== r.hidden || r.shown !== r.hidden > 0))) bad.push([w, wide, r]);
   }
-  H.check('17 widths from 2000 to 340 px: nothing cut off or overlapping, and the More menu lists exactly what is missing', bad.length === 0, bad);
+  }
+  H.check('17 widths from 2000 to 340 px, in a normal and a wide font: nothing cut off or overlapping, and the More menu lists exactly what is missing', bad.length === 0, bad);
   H.check('a wide window shows everything', more[2000].hidden === 0 && !more[2000].shown, more[2000]);
   await page.setViewportSize({ width: 900, height: 800 }); await page.waitForTimeout(80);
+  await page.evaluate(() => document.head.lastElementChild.remove()); await page.evaluate(() => RNBX.menus.fitBar());
   const act = await page.evaluate(() => { const g = RNBX.state.ui.grid; document.querySelector('#btnMore').click(); const b = [...document.querySelectorAll('.menu button')].find(x => /Grid/.test(x.textContent)); const t = b && b.textContent; if (b) b.click(); return { t, was: g, now: RNBX.state.ui.grid }; });
   H.check('an item works from the More menu and shows its state', /✓/.test(act.t || '') && act.was && !act.now, act);
   await page.setViewportSize({ width: 1440, height: 860 }); await page.waitForTimeout(80);

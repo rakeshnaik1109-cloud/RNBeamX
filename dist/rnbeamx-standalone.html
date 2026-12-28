@@ -28450,7 +28450,9 @@ M.syncTools = () => {
 
 /* The top bar always fits. When the window is too narrow, items leave it in this order (least used first) and
    appear in the "More" menu instead. Up to 820 px wide, the phone layout in css/layout.css takes over. */
-const LEAVE = ['#lnkSpectrax', '#lnkHome', '#lnkGuide', '#btnLearn', '#tGlow', '#tArrows', '#tPol', '.cmd-btn', '#versionPill', '#tDraw', '#tFit', '#tReset', '#tLabels', '#tSnap', '#tGrid', '#btnStudio', '#btnAnimate', '#btnHelp', '#tRedo', '#tUndo', '#btnTemplates'];
+const LEAVE = ['#lnkSpectrax', '#lnkHome', '#lnkGuide', '#btnLearn', '#tGlow', '#tArrows', '#tPol', '.cmd-btn', '#versionPill', '#tDraw', '#tFit', '#tReset', '#tLabels', '#tSnap', '#tGrid', '#btnStudio', '#btnAnimate', '#btnHelp', '#tRedo', '#tUndo', '#btnTemplates', '.brand-name', '#styleSwitch'];
+const SILENT = ['versionPill', 'brand-name'];                                 // text only: nothing to list in the menu
+const silent = b => SILENT.some(s => b.id === s || b.classList.contains(s));
 const nameOf = b => (b.dataset.name || b.getAttribute('aria-label') || b.textContent).trim();
 M.fitBar = () => {
   const bar = document.querySelector('.topbar'), more = D.$('#btnMore'); if (!bar || !more) return;
@@ -28460,10 +28462,11 @@ M.fitBar = () => {
   // a separator stays only between two visible buttons
   const tidy = () => { let last = null; [...bar.querySelectorAll('.tools > *')].forEach(b => { if (b.classList.contains('sep')) { b.classList.toggle('bar-out', !last || last.classList.contains('sep')); if (!b.classList.contains('bar-out')) last = b; } else if (!b.classList.contains('bar-out')) last = b; }); if (last && last.classList.contains('sep')) last.classList.add('bar-out'); };
   const over = () => bar.scrollWidth > bar.clientWidth;
-  for (const b of all) { if (!over()) break; b.classList.add('bar-out'); if (b.id !== 'versionPill') more.classList.add('show'); tidy(); }
+  for (const b of all) { if (!over()) break; b.classList.add('bar-out'); if (!silent(b)) more.classList.add('show'); tidy(); }
 };
-M.hiddenItems = () => LEAVE.slice().reverse().map(q => document.querySelector('.topbar ' + q)).filter(b => b && b.classList.contains('bar-out') && b.id !== 'versionPill')
-  .map(b => ({ label: (b.classList.contains('on') ? '✓ ' : '') + nameOf(b), disabled: b.disabled, action: () => b.click() }));
+M.hiddenItems = () => LEAVE.slice().reverse().map(q => document.querySelector('.topbar ' + q)).filter(b => b && b.classList.contains('bar-out') && !silent(b))
+  .flatMap(b => b.id === 'styleSwitch' ? [...b.querySelectorAll('button')] : [b])
+  .map(b => ({ label: (b.classList.contains('on') || b.classList.contains('active') ? '✓ ' : '') + nameOf(b), disabled: b.disabled, action: () => b.click() }));
 
 M.init = () => {
   const nav = D.$('#menus');
