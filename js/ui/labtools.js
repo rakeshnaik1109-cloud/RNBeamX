@@ -3,6 +3,8 @@
    Lab tools: answers about the traced setup, beyond the figure.
    - Beam path report: element by element along the main beam
      (distance, power, Gaussian radius and wavefront, polarisation).
+   - Optimiser: adjusts chosen positions, angles and settings to
+     reach a goal (the search itself is engine/optimise.js).
    - Tolerances: Monte Carlo placement and angle errors, the spread
      of power and beam position at a detector, and which parts
      are the most sensitive.
@@ -170,7 +172,7 @@ LT.stabilitySvg = c => {
 };
 
 /* ================= dialog ================= */
-const TABS = [['path', 'Beam path'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
+const TABS = [['path', 'Beam path'], ['opt', 'Optimiser'], ['tol', 'Tolerances'], ['bom', 'Parts list'], ['safety', 'Laser safety'], ['cavity', 'Cavity designer']];
 const table = (head, rows) => el('table', { class: 'lt-tab' }, el('tr', {}, head.map(h => el('th', { text: h }))), rows.map(r => el('tr', {}, r.map(c => el('td', typeof c === 'string' || typeof c === 'number' ? { text: String(c) } : {}, typeof c === 'object' && c ? c : null)))));
 const numField = (label, value, attrs, unit) => { const inp = el('input', Object.assign({ type: 'number', value, step: 'any' }, attrs || {})); return { inp, row: el('div', { class: 'field' }, el('label', {}, label + (unit ? ` (${unit})` : '')), inp) }; };
 const btn = (text, onclick, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), type: 'button', text, onclick });
@@ -194,6 +196,98 @@ pane.path = box => {
   box.append(el('div', { class: 'field' }, el('label', {}, 'Source'), sel), out);
   run();
   return [btn('Download CSV', () => rep && U.download(new Blob([LT.beamPathCsv(rep)], { type: 'text/csv' }), 'beam_path.csv'))];
+};
+/* optimiser: goal → what may change (suggested, editable) → before and after → apply as one undo step */
+const num = (v, u) => u === 'mm' ? fmtLen(v) : U.fmt(v, 4) + (u ? (u === '°' ? '' : ' ') + u : '');
+const roomText = v => { if (!v.room) return 'whole range'; const [a, b] = v.room, f = x => Number.isFinite(x) ? num(x, v.unit) : 'any'; return Math.abs(a - b) <= 0.05 * Math.max(a, b) ? '± ' + f(Math.min(a, b)) : `−${f(a)} / +${f(b)}`; };
+const picture = doc => { try { return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(RNBX.render.build(doc).svg); } catch (e) { return ''; } };
+pane.opt = box => {
+  const OP = RNBX.optimise, doc = S.doc;
+  const goals = OP.GOALS.filter(g => OP.targets(doc, g.id).length);
+  if (!goals.length || !sources(doc).length) { box.append(note('Add a light source and a detector (camera, photodiode, screen, spectrometer…) first: the optimiser works towards the light at a detector or in a fibre.')); return; }
+  const picked = S.selection.map(RNBX.getObj).filter(Boolean);
+  const gSel = el('select', { 'aria-label': 'Goal' }, goals.map(g => el('option', { value: g.id, text: g.name })));
+  const tSel = el('select', { 'aria-label': 'Target' }), val = numField('Value', 1, { min: 0 });
+  const list = el('div', {}), add = el('select', { 'aria-label': 'Add something to adjust' }), out = el('div', { 'aria-live': 'polite' });
+  const all = el('input', { type: 'checkbox', checked: 'checked' });
+  let vars = [], running = false, stop = false, last = null;
+  const goal = () => ({ id: gSel.value, target: tSel.value, value: +val.inp.value, all: all.checked });
+  const clear = () => { last = null; out.innerHTML = ''; use.disabled = true; };
+  const drawVars = () => {
+    list.innerHTML = '';
+    if (!vars.length) list.append(note('Nothing chosen yet. Add what may be adjusted below.'));
+    else list.append(table(['Adjust', 'Now', 'From', 'To', ''], vars.map(v => {
+      const f = k => el('input', { type: 'number', step: 'any', value: U.round(v[k], 4), class: 'lt-num', 'aria-label': `${v.part}, ${v.name}: ${k === 'lo' ? 'from' : 'to'}`, oninput: e => { v[k] = +e.target.value; clear(); } });
+      return [`${v.part}: ${v.name}${v.unit ? ` (${v.unit})` : ''}`, v.move ? 'as drawn' : num(v.now, v.unit), f('lo'), f('hi'), D.iconBtn('close', `Do not adjust ${v.part}: ${v.name}`, () => { vars = vars.filter(q => q !== v); drawVars(); clear(); })];
+    })));
+    const more = OP.allowed(OP.variables(doc), goal()).filter(v => !vars.some(q => q.id === v.id)), by = new Map();
+    more.forEach(v => { if (!by.has(v.obj)) by.set(v.obj, []); by.get(v.obj).push(v); });
+    add.innerHTML = ''; add.append(el('option', { value: '', text: 'Add something to adjust…' }));
+    by.forEach(vs => add.append(el('optgroup', { label: vs[0].part }, vs.map(v => el('option', { value: v.id, text: `${vs[0].part}: ${v.name}` })))));
+  };
+  const suggest = () => { vars = OP.suggest(doc, goal()); drawVars(); clear(); if (!vars.length) list.append(note('No single adjustment changes this result. Add parts by hand, or check that the light can reach the target.')); };
+  const setGoal = () => {
+    const g = OP.goal(gSel.value), ts = OP.targets(doc, g.id), was = tSel.value, tr = RNBX.canvas.trace || RNBX.trace(doc);
+    tSel.innerHTML = ''; ts.forEach(o => tSel.append(el('option', { value: o.id, text: OP.nameOf(o) + (g.target === 'det' && !tr.hits[o.id] ? ' (no light now)' : '') })));
+    const pre = ts.find(o => o.id === was) || ts.find(o => picked.includes(o)) || ts.find(o => tr.hits[o.id] && o.type !== 'beamdump') || ts[0]; tSel.value = pre.id;
+    val.row.style.display = g.value ? '' : 'none';
+    if (g.value) { val.row.querySelector('label').textContent = `${g.value.label} (${g.value.unit})`; const m = OP.measure(doc, goal(), tr); val.inp.value = g.id === 'level' && m && m.Psrc ? U.round(m.Psrc / 4, 3) : g.value.def; }
+    suggest();
+  };
+  gSel.onchange = setGoal; tSel.onchange = suggest; all.onchange = suggest; val.inp.oninput = clear;
+  add.onchange = () => { const v = OP.variables(doc).find(q => q.id === add.value); if (v) { vars.push(v); drawVars(); clear(); } };
+  const rows = (g, a, b) => {
+    const r = [], line = (t, f, k) => { if ((a[k] != null || b[k] != null)) r.push([t, a[k] == null ? '—' : f(a[k]), b[k] == null ? '—' : f(b[k])]); };
+    const pc = m => m.Psrc > 0 ? ` (${U.fmt(m.P / m.Psrc * 100, 2)} % of the source)` : '';
+    if (g.id === 'couple') { line('Coupling efficiency', v => U.fmt(v * 100, 2) + ' %', 'eta'); r.push(['Power in the fibre', fmtP(a.P) + pc(a), fmtP(b.P) + pc(b)]); }
+    else r.push(['Power', fmtP(a.P) + pc(a), fmtP(b.P) + pc(b)]);
+    if (g.id === 'bright' || g.id === 'darkfringe') line('Power with interference', fmtP, 'Pcoh');
+    if (a.unlit && (a.unlit.n || b.unlit.n)) { const f = u => u.n ? u.names.slice(0, 4).join(', ') + (u.n > 4 ? ` and ${u.n - 4} more` : '') : 'none'; r.push(['Parts without light', f(a.unlit), f(b.unlit)]); }
+    line('Beam passes the target at', v => fmtLen(v), 'miss');
+    line('Offset from the centre', v => fmtLen(v), 'yRms');
+    if (g.id === 'align') line('Angle of incidence', v => U.fmt(v, 4) + '°', 'angleRms');
+    if (b.spotKind) line('Spot: ' + b.spotKind, fmtLen, 'spot');
+    return r;
+  };
+  const go = btn('Optimise', async () => {
+    if (running) { stop = true; return; }
+    running = true; stop = false; clear(); go.textContent = 'Stop';
+    const prog = note('Searching…'); out.append(prog);
+    try {
+      const g = goal(), r = await OP.run(doc, { goal: g, vars, cancelled: () => stop || !document.contains(box), onProgress: f => { prog.textContent = `Searching… ${Math.round(f * 100)} %`; } });
+      out.innerHTML = '';
+      if (!r.improved) out.append(note(r.reached ? 'The setup is already at the best point within these ranges. Nothing to change.' : 'No light could be brought to the target within these ranges. Widen them, or add the part that steers the beam.'));
+      else {
+        last = r; use.disabled = false;
+        if (!r.reached) out.append(note('The beam came closer but still misses the target. Widen the ranges, or add another mirror to adjust.'));
+      }
+      out.append(table(['', 'Before', 'After'], rows(g, r.before, r.after)));
+      if (r.improved) {
+        const hasRoom = r.vars.some(v => v.room != null);
+        out.append(table(['Adjusted', 'New value'].concat(hasRoom ? ['Room for error'] : []), r.vars.map(v => [`${v.part}: ${v.name}`, (!v.changed ? 'left as it is' : v.move ? (v.value > 0 ? 'by +' : 'by ') + num(v.value, v.unit) : `${num(v.now, v.unit)} → ${num(v.value, v.unit)}`) + (v.atLimit ? ' · at the end of its range: widen it' : '')].concat(hasRoom ? [roomText(v)] : []))));
+        if (hasRoom) out.append(note('Room for error: how far that one value can stray before 10 % of the power is lost.'));
+        const after = JSON.parse(JSON.stringify(doc)); OP.apply(after, r.vars, r.vars.map(v => v.value));
+        out.append(el('div', { class: 'lt-pair' }, [['Before', doc], ['After', after]].map(([t, d]) => el('figure', {}, el('img', { src: picture(d), alt: `The figure ${t.toLowerCase()} optimising` }), el('figcaption', { text: t })))));
+      }
+      out.append(note(`${r.evals} setups traced. The search is seeded, so the same settings give the same answer.`));
+      out.scrollIntoView({ block: 'nearest' });
+    } catch (e) { out.innerHTML = ''; out.append(note(e.message)); }
+    running = false; go.textContent = 'Optimise';
+  }, true);
+  const use = btn('Apply to the figure', () => {
+    if (!last) return;
+    RNBX.history.checkpoint(); OP.apply(S.doc, last.vars, last.vars.map(v => v.value));
+    RNBX.changed(); RNBX.inspector.build(); U.track('optimise-apply');
+    use.closest('.modal').querySelector('.modal-head .icon-btn').click();
+    RNBX.toast('Optimised setup applied', '', { label: 'Undo', fn: () => RNBX.history.undo() });
+  });
+  use.disabled = true;
+  box.append(el('div', { class: 'lt-grid' }, el('div', { class: 'field' }, el('label', {}, 'Goal'), gSel), el('div', { class: 'field' }, el('label', {}, 'Target'), tSel), val.row),
+    el('label', { class: 'lt-check' }, all, ' Keep every optic and detector in the beam (no shortcuts past parts)'),
+    el('h4', { text: 'What may be adjusted' }), list, el('div', { class: 'lt-add' }, add, btn('Suggest again', suggest)), out);
+  if (doc.objects.some(o => o.type === 'fiber') && !goals.some(g => g.id === 'couple')) box.append(note('To optimise light into a fibre, set the fibre\'s Coupling to "Calculated from the beam" first.'));
+  setGoal();
+  return [go, use];
 };
 pane.tol = box => {
   const doc = S.doc, dets = doc.objects.filter(o => { const d = lib.get(o.type); return d && !o.hidden && (d.category === 'Detectors' || d.fiberSink); });
@@ -289,7 +383,7 @@ LT.open = (tab = 'path') => {
     U.track('labtools-' + t);
   };
   TABS.forEach(([t, name]) => tabs.append(el('button', { type: 'button', role: 'tab', 'data-tab': t, text: name, onclick: () => show(t) })));
-  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
+  const m = D.modal({ title: 'Lab tools', sub: 'Numbers from the traced setup: beam path, optimiser, tolerances, parts, laser safety, cavities', wide: true, body: [tabs, body], foot: [foot, btn('Close', () => m.close())] });
   m.root.classList.add('lt-modal');
   show(TABS.some(x => x[0] === tab) ? tab : 'path');
   return m;

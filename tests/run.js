@@ -3,6 +3,7 @@
    RNBeamX tests — runner
      npm test                 all suites
      node tests/run.js rcwa   suites whose file name contains "rcwa"
+     node tests/run.js 2/4    the second of four parts (run the four at once to finish sooner)
    Starts a small static server for the app, runs the physics suites
    in Node and the app suites in headless Chromium (Playwright), and
    exits with 1 if any check failed. Screenshots go to tests/output.
@@ -24,8 +25,8 @@ const serve = () => new Promise(res => {
 });
 
 (async () => {
-  const filter = process.argv[2] || '';
-  const files = ['physics', 'app'].flatMap(dir => fs.readdirSync(path.join(__dirname, dir)).filter(f => f.endsWith('.test.js')).sort().map(f => path.join(dir, f))).filter(f => f.includes(filter));
+  const filter = process.argv[2] || '', part = filter.match(/^(\d+)\/(\d+)$/);
+  const files = ['physics', 'app'].flatMap(dir => fs.readdirSync(path.join(__dirname, dir)).filter(f => f.endsWith('.test.js')).sort().map(f => path.join(dir, f))).filter((f, i) => part ? i % +part[2] === +part[1] - 1 : f.includes(filter));
   const srv = await serve(), base = `http://127.0.0.1:${srv.address().port}`;
   let browser = null;
   const getBrowser = async () => browser || (browser = await require('playwright').chromium.launch());

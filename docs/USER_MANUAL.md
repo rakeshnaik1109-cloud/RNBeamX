@@ -941,6 +941,7 @@ into real ones.
   setup, taking the strongest branch at each split. Each row gives the element,
   the distance from the source, the power, and in the Gaussian beam model the
   1/e² radius and wavefront radius there, plus the polarisation. *Download CSV*.
+- **Optimiser**: adjusts the setup until it reaches a goal; see *Optimiser* below.
 - **Tolerance analysis**: pick a detector, a placement error σ (mm) and an angle
   error σ (mrad). Every optical part is moved and turned at random (Gaussian,
   seeded so the same run repeats) for the number of trials you set. The result is
@@ -965,6 +966,56 @@ into real ones.
   lifetime and transverse-mode spacing. The mode envelope and the stability
   diagram are drawn. With a Fabry–Pérot cavity selected it starts from that part
   and can write the radii back to it.
+
+### Optimiser
+
+**Lab ▸ Optimise the setup** works in three steps.
+
+1. **Goal and target.** Most power on a detector; the beam centred, or centred and
+   square, on it; the smallest spot, or a spot of a given radius; a set power; the
+   least power (extinction); a bright or dark fringe; or the most light into a fibre.
+   A fibre is offered when its *Coupling* is *Calculated from the beam*.
+2. **What may be adjusted.** RNBeamX tries every optical part alone and suggests the
+   ones that help. Remove any, add others from the list, and set the range of each.
+   Moves are in real millimetres along or across the part's own axis, and turns in
+   degrees, both counted from where the part is drawn. Settings (focal length,
+   wave-plate angle, piezo, coupling lens…) are the values themselves. Sources and
+   detectors are not suggested, but can be added. Locked parts are never moved.
+3. **Optimise**, compare *Before* and *After*, then **Apply to the figure** (one undo
+   step). Nothing in the figure changes until you apply.
+
+**Keep every optic and detector in the beam** (on by default) stops the search from
+taking a shortcut, such as sending the beam straight to the detector past a delay
+line. *Parts without light* lists what is still dark. Turn it off if the figure holds
+spare parts that no beam should reach. When one adjustment alone does the job, that
+one is the answer and the rest stay as they are.
+
+If the beam misses the target, the search first brings it closer, so a badly
+misaligned setup can be recovered. A value that ends at the end of its range is
+marked: widen the range and run again. For power and coupling goals, **Room for
+error** gives how far each value can stray, alone, before 10 % of the power is lost
+(two numbers when the two directions differ: a beam that runs along the edge of a
+mirror has no room on one side).
+
+Good to know:
+
+- The result is only as good as the traced model. A beam counts as one ray with a
+  width, so a detector takes all of a beam whose centre lands on it. Use *centred and
+  square* to line a beam up, not *most power*.
+- Calculated fibre coupling depends on the beam's size and angle at the coupler, not
+  on where it lands on the coupler's face.
+- Spots and calculated coupling are best judged in the **Gaussian** beam model
+  (Figure style).
+- For extinction and dark fringes only settings are offered, because moving a part
+  could "win" by losing the beam.
+- Two things that do the same job (two mirrors and only a centring goal, for example)
+  have many equally good answers; you get one of them.
+- A part drawn on a separate stage or mount does not take it along: group them first
+  (Ctrl+G) and the group moves as one.
+
+The search is a seeded differential evolution inside your ranges followed by
+Nelder–Mead refinement, so the same settings give the same answer, and the answer is
+never worse than the start.
 
 ### Pulses and dispersion
 

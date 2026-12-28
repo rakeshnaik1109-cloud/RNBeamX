@@ -108,6 +108,7 @@ M.items = {
   ],
   Lab: () => [
     { label: 'Beam path report…', action: () => RNBX.labtools.open('path') },
+    { label: 'Optimise the setup…', icon: 'wand', action: () => RNBX.labtools.open('opt') },
     { label: 'Tolerance analysis (Monte Carlo)…', action: () => RNBX.labtools.open('tol') },
     { label: 'Parts list (bill of materials)…', action: () => RNBX.labtools.open('bom') },
     '-',

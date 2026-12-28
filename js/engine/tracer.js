@@ -725,6 +725,7 @@ RNBX.trace = function trace(doc) {
       const zEnd = best ? best.v.zc : ray.vz > 0 ? ray.z + ZMAX : -bh;
       const L = Math.abs(zEnd - ray.z);
       segments.push(seg(ray, ray.o, ray.o, L, 'vertical', best ? 'hit' : ray.vz > 0 ? 'open' : 'hit', null, null, ray.z, zEnd));
+      if (best) segments[segments.length - 1].obj = best.v.obj._group || best.v.obj.id;
       if (!best) continue;
       const w = ray.w + ray.dw * L;
       const base = { o: ray.o, z: zEnd, s: ray.s + L, opl: ray.opl + L * scale * (ray.nmed || 1), w, ignore: best.v.obj.id, last: -1, q: ray.q ? O.qProp(ray.q, L * scale) : null };
@@ -753,7 +754,7 @@ RNBX.trace = function trace(doc) {
     // the surface direction at both ends, so the drawing can cut the beam exactly along mirrors and faces
     const tEnd = best ? (surfaces[bi].arcC ? V.perp(V.norm(V.sub(end, surfaces[bi].arcC))) : surfaces[bi].t) : null;
     const sg = seg(ray, ray.o, end, len, ray.inside ? 'inside' : 'beam', best ? 'hit' : 'open');
-    sg.tA = ray.tS || null; sg.tB = tEnd;
+    sg.tA = ray.tS || null; sg.tB = tEnd; if (best) sg.obj = surfaces[bi].obj._group || surfaces[bi].obj.id;
     segments.push(sg);
     if (!best) continue;
 

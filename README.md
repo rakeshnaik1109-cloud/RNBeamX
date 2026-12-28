@@ -59,6 +59,7 @@ The tracer is a real 2D optical model, not just a line router:
 The **Lab** menu turns the traced figure into numbers for the bench:
 
 - **Beam path report**: distance, power, Gaussian radius, wavefront curvature and polarisation at every element along the main beam (CSV).
+- **Optimiser**: choose a goal (most power, a centred and square beam, the smallest spot, the most light into a fibre, a set power, extinction, a bright or dark fringe) and what may be adjusted; RNBeamX finds the positions, angles and settings that reach it, shows before and after, and applies them as one undo step.
 - **Tolerance analysis**: Monte Carlo placement and angle errors, the spread of power and beam position at a detector, and the parts the beam is most sensitive to.
 - **Parts list**: a bill of materials grouped by type and specification (CSV).
 - **Laser safety**: ocular MPE (ANSI Z136.1, CW), eyewear optical density and nominal ocular hazard distance for every laser, as a planning aid.
@@ -126,7 +127,7 @@ CSV*. Author website: [rakeshnaik1109-cloud.github.io/RakeshNaik](https://rakesh
 index.html              application shell
 css/                    style.css (tokens, controls) · layout.css (panels, canvas)
 js/core/                utils (vectors, colour, complex) · state (document, events, undo)
-js/engine/              optics (Jones, Sellmeier, filters) · labcalc (cavities, fibres, pulses, laser safety) · tracer (beam tracing)
+js/engine/              optics (Jones, Sellmeier, filters) · labcalc (cavities, fibres, pulses, laser safety) · optimise (goal-driven search) · tracer (beam tracing)
 js/components/          library (registry, drawing kit) · sources · optics · detectors · vertical · photonics · optomechanics · plot · annotations
 js/render/              text markup · defs (gradients) · beams · renderer (2D/SVG) · renderer3d · labels (auto placement)
 js/anim/                animation (keyframes, easing, playback) · presets (one-click animations)
@@ -138,7 +139,7 @@ dist/                   single-file build (python3 build-standalone.py)
 
 ## Tests
 
-`npm test` runs about 700 checks: the physics (thin films, SPR and gratings against
+`npm test` runs about 750 checks: the physics (thin films, SPR and gratings against
 closed forms, published values and limiting cases) and the app itself in headless
 Chromium (every part and template, exports, share links, touch devices). GitHub runs
 them on every push. See [tests/README.md](tests/README.md).
